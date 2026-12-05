@@ -6,11 +6,9 @@ carry: "Suzuki Carry kei truck low poly" by bean(alwayshasbean) (alwayshasbean) 
 camry: "Toyota Camry" by Korolv (Korolv) - Free Standard - https://sketchfab.com/3d-models/toyota-camry-102ee362ef31442e9bdcf1d64a86727c
 coaster: "toyota coaster 2017" by Emmet3DJFK (Emmetv96) - CC Attribution - https://sketchfab.com/3d-models/toyota-coaster-2017-b59e858adf6944ecba44bd4ce88acfa5
 ergamio: "Isuzu Erga Mio bus" by own.guest (own.guest) - CC Attribution - https://sketchfab.com/3d-models/isuzu-erga-mio-bus-050e8acd0bbc4da0902a8a874ef10fca
-acty_van / acty_truck: "92 Honda Acty" by LambdaLabs (LambdaLabs) - CC Attribution - https://sketchfab.com/3d-models/92-honda-acty-0c7fbfd9cae645fe88288f1105896606
 toyoace: "Low Poly Car: Toyota ToyoAce Van" by ROH3D (roh3d) - CC Attribution - https://sketchfab.com/3d-models/low-poly-car-toyota-toyoace-van-b8abd3caa4864f41aaba6a583591155d
-q_compact / q_sedan / q_suv / q_van (site/cars.dat.wasm から cars2 に入れたもの。cars.dat.wasm は作りものの車の元): Quaternius 風のローポリの一般車 (NormalCar1・NormalCar2・SUV・ワンボックス) - CC0 (Quaternius / Poly Pizza の CC0 の車と思われる。作者の表記は元のファイルに無い)
 cars.dat.wasm の taxi: KayKit「City Builder Bits」(Kay Lousberg) の car_taxi と思われる - CC0 (いまは使わず、タクシーはゲームの中で作る)
-救急車はコースター (coaster) を白く塗り、赤い帯・屋根の赤色灯をゲームの中で足して作る。パトカーはカムリ (camry) とローポリの小さい車 (q_compact) に、白黒の塗り分け・赤色灯・アンテナをゲームの中で足して作る。
+救急車はトヨエース (toyoace、ハイエース型のバン) を白く塗り、屋根の後ろを高くし、赤い帯・赤色灯・曇らせた後ろの窓をゲームの中で足して作る。パトカーはカムリ (camry) に、白黒の塗り分け・赤色灯・アンテナをゲームの中で足して作る。
 ゲームから抜き出したと思われる模型 (ActsOfDoge の一般車・救急車・パトカー、Crown Athlete のパトカー) は 2026-12-05 に外した。
 
 ergamio (路線バス) のテクスチャは tools/bus_repaint.py で緑をオレンジに塗り直し、社名・番号・ナンバー・行先・ステッカー・透かしを消している。
@@ -38,3 +36,5 @@ JR予讃線の列車の時刻 (site/tt/jr_yosan.json、tools/jr_tt.py): JR の�
 century / limo: "Toyota Century" by 87-Motors (87-Motors) - CC Attribution - https://sketchfab.com/3d-models/toyota-century-7f070c25eedb4bc2ba32535509602b25
 royal: "toyota crown 90s" by fauziskecthfab (fauziskecthfab) - CC Attribution - https://sketchfab.com/3d-models/toyota-crown-90s-a0feb719f9c34f42ac79932331277a07 (元は車高を下げた改造車。ゲームの中でタイヤを下げて普通の車高に戻し、傾けたタイヤをまっすぐにし、ホイールを銀に、タイヤのメーカー名を無地にしている)
 alphard10: "2006 Toyota Alphard" by Jean Wally's™ (JeanWallace10) - CC Attribution - https://sketchfab.com/3d-models/2006-toyota-alphard-6eec19100cdc4a2b8903d42d98910d91
+
+2026-12-05: 実在しない車種のローポリ (cars.dat の q_compact・q_sedan・q_suv・q_van) も一般車から外した。走る車は実在の車種の模型だけ。アクティ (acty_van・acty_truck) も外した。

@@ -89,6 +89,7 @@ body.flying #flyHint{display:block}
 .touch{position:fixed;bottom:var(--safe-b);display:none;gap:12px;pointer-events:auto;z-index:5}
 .touch button{width:66px;height:66px;font-size:20px;border-radius:50%;background:var(--hudbg);color:#fff;border:1px solid rgba(255,255,255,.4)}
 #tleft{left:var(--safe-l)} #tright{right:calc(var(--safe-r) + 150px)}
+@media (pointer:coarse) and (max-width:520px) and (orientation:portrait){#tright{right:var(--safe-r);bottom:calc(var(--safe-b) + 212px)}}   /* スマホ縦: 幅 390px だと右から 150px 空けたブレーキ・アクセルが左のハンドルのボタンに重なる → 右端の速度計の上に */
 @media (pointer:coarse){.touch{display:flex} #bl,#keysChip{display:none} #btnShout{bottom:calc(var(--safe-b) + 92px);right:var(--safe-r)}}
 
 /* ---------- メニュー ---------- */
@@ -437,6 +438,8 @@ function mobSweep(now) {
     MOBF.snap = L; MOBF.t = now + 6000; MOBF.phase = 1; return; }
   if (now < MOBF.t) return;
   const col = new Set(colliders);
+  /* 人の足元の高さ (pplSurfY) が光線を当てる形 (歩道・広場の舗装など) も、当たりの形と同じく BVH と位置を残す。外すと光線が中身の無い形を総当たりして、走り始めて約10秒後から 1フレーム 0.5〜1秒かかっていた (スマホ 1〜2fps) */
+  if (!_psG) pplSurfY(0, 0, 0); if (_psG) for (const L of _psG.values()) for (const q of L) col.add(q);
   for (const [o, g, ats, v0] of MOBF.snap) {
     if (ats.some((a, i) => a.version !== v0[i])) continue;   /* 動いている形 */
     if (!g.boundingSphere) g.computeBoundingSphere(); if (!g.boundingBox) g.computeBoundingBox();
@@ -5984,18 +5987,21 @@ function knockFences() {
     const f = FENCE.segs[i]; if (f.down) continue; const dx = f.x - bx, dz = f.z - bz; const al = dx * BB.fx + dz * BB.fz, sd = dx * rx + dz * rz;
     if (Math.abs(al) > BB.hl + 0.6 || Math.abs(sd) > BB.hw + 0.35 || Math.abs(f.y - S.y) > 2) continue;
     f.down = true; n++; fzM4.makeScale(0, 0, 0); FENCE.im.setMatrixAt(i, fzM4); FENCE.im.instanceMatrix.needsUpdate = true;
-    const m = new THREE.Mesh(FENCE.im.geometry, FENCE.im.material); m.position.set(f.x, f.y, f.z); m.rotation.y = f.a; m.castShadow = true; scene.add(m);
-    const side = Math.sign(sd) || 1, sp = Math.abs(S.v);
-    FENCE.debris.push({ m, vx: fx * S.v * 0.85 + rx * side * (1.5 + Math.random() * 2), vy: 2.5 + sp * 0.12 + Math.random() * 2, vz: fz * S.v * 0.85 + rz * side * (1.5 + Math.random() * 2), wx: (Math.random() - 0.5) * 9, wy: (Math.random() - 0.5) * 6, wz: (Math.random() - 0.5) * 9, t: 0 });
+    const side = Math.sign(sd) || 1, sp = Math.abs(S.v), sg = Math.sign(S.v || 1), pdx = fx * sg, pdz = fz * sg;
+    let fg = FENCE.im.geometry; if (typeof hitBendGeo === 'function') { fg = fg.clone(); const ca = Math.cos(f.a), sa = Math.sin(f.a), lx = pdx * ca - pdz * sa, lz = pdx * sa + pdz * ca; hitBendGeo(fg, 0, 1, Math.sign(lx) || 1, 0, Math.min(0.5, 0.06 + sp * 0.035)); }   /* 当たった所で横棒がくの字に曲がる (柵の向きの横へ) */
+    const m = new THREE.Mesh(fg, FENCE.im.material); m.position.set(f.x, f.y, f.z); m.rotation.y = f.a; m.castShadow = true; scene.add(m);
+    if (sp < 8) { FENCE.debris.push({ m, tip: 1, a: f.a, ax: new THREE.Vector3(pdz, 0, -pdx), th: 0, w: 0.6 + sp * 0.25, t: 0, own: fg !== FENCE.im.geometry }); continue; }   /* 遅いと根元から押し倒される (外れて飛ぶのは速い時) */
+    FENCE.debris.push({ m, own: fg !== FENCE.im.geometry, vx: fx * S.v * 0.85 + rx * side * (1.5 + Math.random() * 2), vy: 2.5 + sp * 0.12 + Math.random() * 2, vz: fz * S.v * 0.85 + rz * side * (1.5 + Math.random() * 2), wx: (Math.random() - 0.5) * 9, wy: (Math.random() - 0.5) * 6, wz: (Math.random() - 0.5) * 9, t: 0 });
   }
   if (n) { S.v *= Math.pow(0.95, n); if (Math.abs(S.v) > 4) { bump = Math.max(bump, Math.min(0.35, Math.abs(S.v) / 40)); audio.thud(Math.abs(S.v) * 0.5); } }
 }
 function updateFenceDebris(dt) {
   for (let k = FENCE.debris.length - 1; k >= 0; k--) { const d = FENCE.debris[k]; d.t += dt; const m = d.m;
+    if (d.tip) { if (d.th < 1.42) { d.w += 9 * Math.sin(Math.max(0.08, d.th)) * dt; d.th = Math.min(1.42, d.th + d.w * dt); } m.quaternion.setFromAxisAngle(d.ax, d.th); fzQ.setFromAxisAngle(fzUp, d.a); m.quaternion.multiply(fzQ); if (d.t > 12) { scene.remove(m); if (d.own) m.geometry.dispose(); FENCE.debris.splice(k, 1); } continue; }   /* 押し倒された柵: 根元を軸に倒れて寝る */
     d.vy -= 9.8 * dt; m.position.x += d.vx * dt; m.position.y += d.vy * dt; m.position.z += d.vz * dt; m.rotation.x += d.wx * dt; m.rotation.y += d.wy * dt; m.rotation.z += d.wz * dt;
     const pen = typeof hitFloor === 'function' ? hitFloor(m) : groundAt(m.position.x, m.position.z) + 0.05 - m.position.y;   /* 柵の破片も形の一番低い点で地面に当てる (沈めない) */
     if (pen > 0) { m.position.y += pen; if (d.vy < -1) { d.vy *= -0.3; d.vx *= 0.55; d.vz *= 0.55; d.wx *= 0.5; d.wy *= 0.5; d.wz *= 0.5; } else { d.vy = 0; d.vx *= 0.8; d.vz *= 0.8; d.wx = d.wy = d.wz = 0; } }
-    if (d.t > 12) { scene.remove(m); FENCE.debris.splice(k, 1); } }
+    if (d.t > 12) { scene.remove(m); if (d.own) m.geometry.dispose(); FENCE.debris.splice(k, 1); } }
 }
 function resetFences() {   // 新しく走り始めるときは柵を元に戻す
   if (typeof hitReset === 'function') hitReset(); if (typeof wallReset === 'function') wallReset();   /* 倒した街路樹・標識なども (hit.js) */
@@ -7976,17 +7982,24 @@ function buildLots() {
   { const mc = document.createElement('canvas'); mc.width = mc.height = 64; const mg = mc.getContext('2d'); mg.strokeStyle = '#a9adb0'; mg.lineWidth = 3; for (let i = -64; i < 128; i += 16) { mg.beginPath(); mg.moveTo(i, 0); mg.lineTo(i + 64, 64); mg.stroke(); mg.beginPath(); mg.moveTo(i + 64, 0); mg.lineTo(i, 64); mg.stroke(); }
     const mt = new THREE.CanvasTexture(mc); mt.wrapS = mt.wrapT = THREE.RepeatWrapping; mt.colorSpace = THREE.SRGBColorSpace;
     const meshM = new THREE.MeshStandardMaterial({ map: mt, transparent: true, alphaTest: 0.3, side: THREE.DoubleSide, roughness: 0.6 }), frameM = new THREE.MeshStandardMaterial({ color: 0xa4a8ab, roughness: 0.5, metalness: 0.5 }), pipeM = new THREE.MeshStandardMaterial({ color: 0xa3a8ab, roughness: 0.45, metalness: 0.6 });
-    const pp = [], pu = []; for (const [kind, y0, y1] of [['mesh', 0.1, 1.2], ['mesh2', 0.1, 1.9], ['net', 1.6, 6.5]]) for (const [a, b] of fences[kind]) { const ya = groundAt(a[0], a[1]), yb = groundAt(b[0], b[1]), L = Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5, V = (y1 - y0) / 0.5;   /* mesh2: 高さ 1.9m の網フェンス、net: 塀の上の高い防球ネット */
+    /* 塀の上の高い防球ネット (net): 前のまま (つながった1枚) */
+    const pp = [], pu = []; for (const [a, b] of fences.net) { const y0 = 1.6, y1 = 6.5, ya = groundAt(a[0], a[1]), yb = groundAt(b[0], b[1]), L = Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.5, V = (y1 - y0) / 0.5;
       for (const [p, u, v] of [[[a[0], ya + y0, a[1]], 0, 0], [[b[0], yb + y0, b[1]], L, 0], [[b[0], yb + y1, b[1]], L, V], [[a[0], ya + y0, a[1]], 0, 0], [[b[0], yb + y1, b[1]], L, V], [[a[0], ya + y1, a[1]], 0, V]]) { pp.push(...p); pu.push(u, v); } }
     if (pp.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(pu, 2)); g.computeVertexNormals(); scene.add(new THREE.Mesh(g, meshM)); }
     const rail = (list, ys, rad, mat) => { const items = []; for (const [a, b] of list) { const L = Math.hypot(b[0] - a[0], b[1] - a[1]); const y0 = (groundAt(a[0], a[1]) + groundAt(b[0], b[1])) / 2; for (const yy of ys) items.push([(a[0] + b[0]) / 2, y0 + yy, (a[1] + b[1]) / 2, Math.atan2(b[0] - a[0], b[1] - a[1]), new THREE.Vector3(1, 1, L)]); }
       const g = new THREE.CylinderGeometry(rad, rad, 1, 6); g.rotateX(Math.PI / 2); inst(g, mat, items, e => e); };
-    rail(fences.mesh, [1.2, 0.12], 0.025, frameM); rail(fences.pipe, [0.45, 0.85], 0.03, pipeM);
     const pg = new THREE.CylinderGeometry(0.03, 0.03, 1, 6); pg.translate(0, 0.5, 0);
-    inst(pg, frameM, posts.filter(p => p[2] === 'mesh'), ([x, z]) => [x, groundAt(x, z), z, 0, new THREE.Vector3(1, 1.22, 1)]);
-    rail(fences.mesh2, [1.9, 0.12], 0.025, frameM); inst(pg, frameM, posts.filter(p => p[2] === 'mesh2'), ([x, z]) => [x, groundAt(x, z), z, 0, new THREE.Vector3(1, 1.92, 1)]);
     rail(fences.net, [6.5], 0.03, frameM); inst(pg, frameM, posts.filter((p, i) => p[2] === 'net' && i % 2 === 0), ([x, z]) => [x, groundAt(x, z), z, 0, new THREE.Vector3(1.6, 6.6, 1.6)]);
-    inst(pg, pipeM, posts.filter(p => p[2] === 'pipe'), ([x, z]) => [x, groundAt(x, z), z, 0, new THREE.Vector3(1, 0.88, 1)]);
+    /* 網フェンス (mesh 1.2m・mesh2 1.9m)・低い鉄パイプ柵 (pipe)・白い鋼管の柵 (white): 2m ほどの1区間 (横棒・両端の柱・網) を同じ位置の部品にまとめ、ぶつかると区間ごとに曲がって外れる (hit.js の 'rail')。
+       前は横棒・柱・網が全部つながっていて、動かない壁になっていた (ユーザー「柵が壊れない」) */
+    const piece = (list, mat, parts, panel) => { if (!list.length) return; const items = list.map(([a, b]) => [(a[0] + b[0]) / 2, (groundAt(a[0], a[1]) + groundAt(b[0], b[1])) / 2, (a[1] + b[1]) / 2, Math.atan2(b[0] - a[0], b[1] - a[1]), new THREE.Vector3(1, 1, Math.max(0.3, Math.hypot(b[0] - a[0], b[1] - a[1])) / 2)]);
+      const fr = inst(mergeGeometries(parts.map(g => g.toNonIndexed())), mat, items, e => e); if (typeof hitTag === 'function') hitTag(fr, 'rail');
+      if (panel) { const pm = inst(panel, meshM, items, e => e); pm.castShadow = false; if (typeof hitTag === 'function') hitTag(pm, 'rail'); } };
+    const bar = (y, r) => new THREE.CylinderGeometry(r, r, 2, 6).rotateX(Math.PI / 2).translate(0, y, 0), post = (h, z) => new THREE.CylinderGeometry(0.03, 0.03, h, 6).translate(0, h / 2, z);
+    const net = (y0, y1) => { const g = new THREE.PlaneGeometry(2, y1 - y0); g.rotateY(Math.PI / 2); g.translate(0, (y0 + y1) / 2, 0); const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 4, uv.getY(i) * (y1 - y0) / 0.5); return g; };
+    piece(fences.mesh, frameM, [bar(1.2, 0.025), bar(0.12, 0.025), post(1.22, -1), post(1.22, 1)], net(0.1, 1.2));
+    piece(fences.mesh2, frameM, [bar(1.9, 0.025), bar(0.12, 0.025), post(1.92, -1), post(1.92, 1)], net(0.1, 1.9));
+    piece(fences.pipe, pipeM, [bar(0.85, 0.03), bar(0.45, 0.03), post(0.88, -1), post(0.88, 1)]);
     const cb = new THREE.BoxGeometry(1.0, 0.3, 1); cb.translate(0, 0.15, 0);
     const hItems = fences.hedge.map(([a, b]) => [(a[0] + b[0]) / 2, (groundAt(a[0], a[1]) + groundAt(b[0], b[1])) / 2, (a[1] + b[1]) / 2, Math.atan2(b[0] - a[0], b[1] - a[1]), new THREE.Vector3(1, 1, Math.hypot(b[0] - a[0], b[1] - a[1]) + 0.05)]);
     { const L = []; for (const [a, b] of fences.hedge) hedgeRun(L, a[0], a[1], b[0], b[1], (x, z) => groundAt(x, z) + 0.28, 0.8, 0.85); hedgeMesh(L); }   /* 台の上の生け垣は刈り込んだ株を並べる (hedgeShrub) */
@@ -8005,8 +8018,7 @@ function buildLots() {
     const cwb = new THREE.BoxGeometry(0.18, 1.6, 1); cwb.translate(0, 0.8, 0);
     inst(cwb, new THREE.MeshStandardMaterial({ map: ct, roughness: 0.95 }), fences.cwall.map(([a, b]) => [(a[0] + b[0]) / 2, Math.min(groundAt(a[0], a[1]), groundAt(b[0], b[1])), (a[1] + b[1]) / 2, Math.atan2(b[0] - a[0], b[1] - a[1]), new THREE.Vector3(1, 1, Math.hypot(b[0] - a[0], b[1] - a[1]) + 0.02)]), e => e);
     /* 白い鋼管の柵 (横3本) */
-    const wM = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.45, metalness: 0.2 }); rail(fences.white, [0.35, 0.65, 0.95], 0.025, wM);
-    inst(pg, wM, posts.filter(p => p[2] === 'white'), ([x, z]) => [x, groundAt(x, z), z, 0, new THREE.Vector3(1, 0.97, 1)]); }
+    const wM = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.45, metalness: 0.2 }); piece(fences.white, wM, [bar(0.35, 0.025), bar(0.65, 0.025), bar(0.95, 0.025), post(0.97, -1), post(0.97, 1)]); }
   /* 精算機・P の看板・遮断機・屋根だけの小屋 */
   const add = (geo, mat, x, z, r, y = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, groundAt(x, z) + H + y, z); m.rotation.y = r; m.castShadow = true; m.receiveShadow = true; scene.add(m); return m; };
   const white = new THREE.MeshStandardMaterial({ color: 0xe6e6e2, roughness: 0.5 }), dark = new THREE.MeshStandardMaterial({ color: 0x24282c, roughness: 0.3 }), grey = new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.5, metalness: 0.5 });
@@ -9820,9 +9832,9 @@ function eihimePlate(type) {
   return list[Math.floor(Math.random() * list.length)];
 }
 async function loadRealCars() {
-  let raw; try { raw = await fetchBytes('cars2.dat.wasm', 4200000); } catch (e) { console.warn('cars2', e); return; }
+  let raw; try { raw = await fetchBytes('cars2.dat.wasm', 3220000); } catch (e) { console.warn('cars2', e); return; }
   const hl = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true); const head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + hl))); let o = 4 + hl; const loader = new GLTFLoader(); const kinds = new Set();
-  const MOB_CARS = new Set(['acty_van', 'carry', 'q_compact', 'q_van', 'q_suv', 'camry', 'coaster', 'ergamio', 'toyoace']);   /* スマホ: 種類ごとに1車種だけ (大型トラック・観光バスは作りものの車) */
+  const MOB_CARS = new Set(['carry', 'camry', 'coaster', 'ergamio', 'toyoace']);   /* スマホ: 種類ごとに1車種だけ (大型トラック・観光バスは作りものの車) */
   for (const [name, len, cfg] of head) {
     if (MOB && !MOB_CARS.has(name)) { o += len; continue; }
     const buf = raw.slice(o, o + len).buffer; o += len; let m;
@@ -9846,7 +9858,10 @@ async function loadRealCars() {
     carModels.push({ name: cfg.kind, model: name, obj: holder, raw: rawScene, wheels: wheels.length >= 4 ? wheels : null, wAxis, real: true, paint: cfg.paint ? new RegExp(cfg.paint) : null, lens: cfg.lens ? new RegExp(cfg.lens) : null, hl: cfg.hl, colors: cfg.colors ? cfg.colors.map(h => parseInt(h.slice(1), 16)) : null });   /* colors: その車種に実際にある色 */ kinds.add(cfg.kind);
   }
   /* 実車モデルがある種類は、前の作りものの車を外す */
-  for (let i = carModels.length - 1; i >= 0; i--) if (!carModels[i].real && kinds.has(carModels[i].name)) carModels.splice(i, 1);
+  /* タクシーはカムリを使う (屋根の行灯は後で付く) */
+  if (!kinds.has('taxi')) { const cm = carModels.find(m => m.real && m.model === 'camry'); if (cm) { carModels.push({ ...cm, name: 'taxi', model: 'camry_taxi' }); kinds.add('taxi'); } }
+  /* 実在しない作りものの車 (箱の車・cars.dat のローポリ) は走らせない: 実車モデルが読めたら作りものは全部外す */
+  if (kinds.size) for (let i = carModels.length - 1; i >= 0; i--) if (!carModels[i].real) carModels.splice(i, 1);
   window.__cars = { carModels, dressRealCar, carLightRig, tailLamp, turnLamp, headLamp, busGlow: v => { BUS_NIGHT_GLOW = v; } };   /* tools/carshow.js 用 */
 }
 /* 駐車場 (buildLots) の止めてある車を実車モデルに差し替える。置き方 (位置・向き) は buildLots のまま。
@@ -9854,7 +9869,7 @@ async function loadRealCars() {
 let LOT_BOX = [], LOT_PARKED = null; const LOT_TILES = [];
 function swapLotCars() {
   if (!LOT_PARKED || !LOT_PARKED.length) return;
-  const pool = { kei: carModels.filter(m => m.real && /^kei_tall$/.test(m.name)), compact: carModels.filter(m => m.real && m.name === 'compact'), sedan: carModels.filter(m => m.real && /^(sedan|suv)$/.test(m.name)), minivan: carModels.filter(m => m.real && /^(hiace|suv)$/.test(m.name)) };
+  const pool = { kei: carModels.filter(m => m.real && /^(kei_tall|kei_truck)$/.test(m.name)), compact: carModels.filter(m => m.real && /^(compact|sedan)$/.test(m.name)), sedan: carModels.filter(m => m.real && /^(sedan|suv)$/.test(m.name)), minivan: carModels.filter(m => m.real && /^(hiace|suv|sedan)$/.test(m.name)) };
   const groups = new Map(); let n = 0;
   LOT_PARKED.forEach((p, i) => { const P = pool[p[0]]; if (!P || !P.length) return; const m = P[(i * 7 + 3) % P.length]; if (!groups.has(m)) groups.set(m, []); groups.get(m).push(p); n++; });
   if (n < LOT_PARKED.length) return;   /* 実車モデルが足りない種類があれば、前の形のまま */
@@ -10108,7 +10123,8 @@ function buildTraffic(n = 60) {
   /* 種類ごとの割合 (%): 愛媛は軽自動車の保有シェアが約52% (全軽自協連 2022年)。市内の道は営業車・タクシーも多いので、軽は約45%。
      同じ種類のモデルが何台あってもこの割合になるように、モデルの数で割る */
   /* 軽バン・平ボディのトラックは実車モデルが無く箱の作り物なので走らせない (その分は軽の背高・軽トラ・2t トラックへ) */
-  const weights = { kei_tall: 34, kei_van: 0, kei_truck: 9, compact: 18, sedan: 6, suv: 7, hiace: 5, taxi: 8, truck_2t: 6, truck_flat: 0, truck_4t: 2, minibus: 1, coach: 1, bus_route: 0 };
+  /* 実在の模型だけ (軽は軽トラ、乗用車はカムリ) なので、軽の背高の分はカムリ・軽トラ・2t へ */
+  const weights = { kei_tall: 34, kei_van: 0, kei_truck: 18, compact: 18, sedan: 30, suv: 7, hiace: 5, taxi: 8, truck_2t: 10, truck_flat: 0, truck_4t: 2, minibus: 1, coach: 1, bus_route: 0 };
   const nOf = {}; carModels.forEach(m => { nOf[m.name] = (nOf[m.name] || 0) + 1; });
   const bag = []; carModels.forEach((m, i) => { const w = weights[m.name] ?? 1, k = w ? Math.max(1, Math.round(w * 4 / nOf[m.name])) : 0; for (let j = 0; j < k; j++) bag.push(i); });   /* 路線バスは addBuses で別に走らせる */
   for (let i = 0; i < n; i++) {
@@ -10493,11 +10509,11 @@ function carLightRig(c) {
     const v = new THREE.Vector3(), ab = new THREE.Box3(); o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); o.updateMatrixWorld(true);
     o.traverse(q => { if (!q.isMesh || q.userData.rig || !q.geometry) return; const P = q.geometry.attributes.position; for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i).applyMatrix4(q.matrixWorld); if (v.y > bb.max.y - 0.12 && Math.abs(v.x - cx) < 0.4) ab.expandByPoint(v); } });
     o.position.copy(p); o.rotation.set(rx, ry, 0);
-    if (!ab.isEmpty()) { const s3 = ab.getSize(new THREE.Vector3()), ctr = ab.getCenter(new THREE.Vector3()); if (s3.x < 0.8 && s3.z < 0.6) { andon = mat(0xffe6b0); andon.color.setRGB(1.5, 1.3, 0.9); andon.visible = false;
+    if (!ab.isEmpty() && !c.ownAndon) { const s3 = ab.getSize(new THREE.Vector3()), ctr = ab.getCenter(new THREE.Vector3()); if (s3.x < 0.8 && s3.z < 0.6) { andon = mat(0xffe6b0); andon.color.setRGB(1.5, 1.3, 0.9); andon.visible = false;
       const q = new THREE.Mesh(new THREE.BoxGeometry(s3.x + 0.02, Math.max(0.06, s3.y) + 0.01, s3.z + 0.02), andon); q.position.copy(ctr); q.userData.rig = 1; o.add(q); } }
     /* 行灯の部品が無いモデル (JPN TAXI は元の会社の塗装と一緒に外した): 屋根の前寄りに白い行灯 (幅 30cm・高さ 14cm) を置く。昼は白い箱、夜は光る */
     if (!andon) { andon = mat(0xffe6b0); andon.color.setRGB(1.5, 1.3, 0.9); andon.visible = false; const g = new RoundedBoxGeometry(0.3, 0.14, 0.12, 2, 0.03);
-      const body = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.4 })), glow = new THREE.Mesh(g, andon), y = bb.max.y + 0.07, z = (bb.min.z + bb.max.z) / 2 + (bb.max.z - bb.min.z) * 0.08;
+      const body = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.4 })), glow = new THREE.Mesh(g, andon), rt = c.ownAndon && !ab.isEmpty(), y = (rt ? ab.max.y : bb.max.y) + 0.07, z = rt ? (ab.min.z + ab.max.z) / 2 : (bb.min.z + bb.max.z) / 2 + (bb.max.z - bb.min.z) * 0.08;   /* 運転できるタクシー: 屋根のいちばん上 (ab) の真ん中に置く (車全体の箱だと前照灯の光の板などで前へずれ、ボンネットの前に浮いていた) */
       for (const q of [body, glow]) { q.position.set(cx, y, z); q.userData.rig = 1; o.add(q); } glow.scale.setScalar(1.02); } }
   if (c.kind === 'taxi') { c.vacant = Math.random() < 0.6; add(mat(c.vacant ? 0xff2a1a : 0x18d040), cx + (w / 2 - 0.5), bb.min.y + H * 0.6, bb.max.z - 1.1, 0, 0.16, 0.07); }   /* 空車 (赤) / 賃走 (緑) の表示灯: 運転席の前のダッシュボード */
   if (c.bus && !c.gaisen && c.obj !== car) add(mat(0x6a4206), cx, bb.max.y - 0.38, bb.max.z + 0.02, 0, Math.min(1.7, w * 0.7), 0.26);   /* 路線バスの行き先表示 (光る板だけ) */
@@ -12252,7 +12268,7 @@ async function gzLoadExtras() {
 }
 function buildGaisen(proto) {
   if (!roadNet) return;
-  const hm = carModels.find(m => m.real && m.model === 'q_van') || carModels.find(m => m.real && m.name === 'hiace');
+  const hm = carModels.find(m => m.real && m.name === 'hiace');
   if (!hm) { buildGaisenBus(proto); return; }
   GAISEN.path = buildGaisenPath(); const c = gzMakeCar(gzSenkyo(hm));
   if (!GAISEN.path) { const rp = route[Math.floor(route.length * 0.45)]; gaisenSpawn(c, rp[0], rp[1], 20, 200); }
@@ -12386,21 +12402,17 @@ const VEH_INFO = {
    車ごとに: 最高速 vmax (m/s)・発進 acc (m/s²)・出力 power・横の踏ん張り latG・当たりの強さ hit・エンジンの音の高さ engK (バスのディーゼルの何倍)・
    運転席の目の高さ eyeY と前の端からの距離 eyeF・追いかけるカメラの距離の倍率 camK・塗装の色。軸距離 (曲がり方) と大きさはモデルのタイヤ・箱から決める */
 const VEH_CARS = {
-  taxi: { model: 'camry', color: 0x86a8b2, vmax: 41.7, acc: 3.0, power: 2.4, latG: 7.0, hit: 0.8, engK: 1.9, eyeY: 1.22, eyeF: 2.55, camK: 0.62 },
-  hiace: { model: 'q_van', color: 0xf1f1ee, vmax: 38.9, acc: 2.6, power: 2.2, latG: 6.0, hit: 1.0, engK: 1.6, eyeY: 1.6, eyeF: 1.05, camK: 0.68 },
-  kei: { model: 'acty_van', color: 0x7d1d26, vmax: 36.1, acc: 2.3, power: 1.9, latG: 6.3, hit: 0.6, engK: 2.4, eyeY: 1.3, eyeF: 1.55, camK: 0.56 },
+  taxi: { model: 'camry', color: 0x111214, vmax: 41.7, acc: 3.0, power: 2.4, latG: 7.0, hit: 0.8, engK: 1.9, eyeY: 1.22, eyeF: 2.55, camK: 0.62 },
   keitruck: { model: 'carry', color: 0xf1f1ee, vmax: 33.3, acc: 2.1, power: 1.8, latG: 6.0, hit: 0.6, engK: 2.3, eyeY: 1.32, eyeF: 0.32, camK: 0.56 },   /* 軽トラのモデルは窓がテクスチャに描いてある (透けない) ので、目は前の窓のすぐ外 */
-  sedan: { model: 'q_sedan', color: 0xb9bcbf, vmax: 47.2, acc: 3.3, power: 2.6, latG: 7.5, hit: 0.8, engK: 2.0, eyeY: 1.1, eyeF: 2.25, camK: 0.62 },
-  dutro: { model: 'toyoace', color: 0xf1f1ee, vmax: 36.1, acc: 2.5, power: 1.9, latG: 5.0, hit: 1.3, engK: 1.25, eyeY: 2.05, eyeF: 0.8, camK: 0.82 },
+  sedan: { model: 'camry', color: 0xb9bcbf, vmax: 47.2, acc: 3.3, power: 2.6, latG: 7.5, hit: 0.8, engK: 2.0, eyeY: 1.1, eyeF: 2.25, camK: 0.62 },
+  dutro: { model: 'toyoace', color: 0xf1f1ee, vmax: 36.1, acc: 2.5, power: 1.9, latG: 5.0, hit: 1.3, engK: 1.25, eyeY: 1.5, eyeF: 0.9, camK: 0.82 },   /* toyoace の運転席の目 (2.05m だと屋根 1.9m より上で、運転席の視点が屋根の白い面になっていた) */
 };
-const VEH_ORDER = ['bus', 'truck', 'taxi', 'hiace', 'kei', 'keitruck', 'sedan', 'dutro'];
+const VEH_ORDER = ['bus', 'truck', 'taxi', 'keitruck', 'sedan', 'dutro'];
 Object.assign(VEH_INFO, {
   taxi: { name: 'タクシー', tag: 'タクシー', sub: 'セダンのタクシー (屋根に行灯)', stats: [['最高速', 150 / 170, '150 km/h'], ['発進', 3.0 / 3.3, '3.0 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.5, '普通']], note: '' },
-  hiace: { name: 'ワンボックス', tag: 'ワンボックス', sub: '商用ワンボックス', stats: [['最高速', 140 / 170, '140 km/h'], ['発進', 2.6 / 3.3, '2.6 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.6, '普通']], note: '' },
-  kei: { name: '軽自動車', tag: '軽', sub: '軽のワンボックス', stats: [['最高速', 130 / 170, '130 km/h'], ['発進', 2.3 / 3.3, '2.3 m/s²'], ['全長', 3.4 / 15, '3.4 m'], ['当たりの強さ', 0.35, '弱い']], note: '' },
   keitruck: { name: '軽トラ', tag: '軽トラ', sub: '軽トラック (キャリイ風)', stats: [['最高速', 120 / 170, '120 km/h'], ['発進', 2.1 / 3.3, '2.1 m/s²'], ['全長', 3.4 / 15, '3.4 m'], ['当たりの強さ', 0.35, '弱い']], note: '' },
   sedan: { name: '乗用車', tag: '乗用車', sub: '4ドアのセダン', stats: [['最高速', 170 / 170, '170 km/h'], ['発進', 3.3 / 3.3, '3.3 m/s²'], ['全長', 4.5 / 15, '4.5 m'], ['当たりの強さ', 0.5, '普通']], note: '' },
-  dutro: { name: '宅配トラック', tag: '2t トラック', sub: '箱の荷台の 2t トラック', stats: [['最高速', 130 / 170, '130 km/h'], ['発進', 2.5 / 3.3, '2.5 m/s²'], ['全長', 6.0 / 15, '6 m'], ['当たりの強さ', 0.8, '強い']], note: '' },
+  dutro: { name: '商用バン', tag: '商用バン', sub: 'ハイエース型の商用バン', stats: [['最高速', 130 / 170, '130 km/h'], ['発進', 2.5 / 3.3, '2.5 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.8, '強い']], note: '' },
 });
 for (const k in VEH_INFO) if (k === 'bus' || k === 'truck') { const I = VEH_INFO[k]; I.stats[0][1] = parseFloat(I.stats[0][2]) / 170; I.stats[1][1] = parseFloat(I.stats[1][2]) / 3.3; }   /* バー: 一番速い車 (170km/h・3.3m/s²) を 1 に */
 window.__vehSet = k => vehSet(k);   /* テスト用 (tools/vehdrive.js) */
@@ -12439,9 +12451,10 @@ function updatePlayerCar(dt) {
   const mv = VEH.wl ? Math.min(6, Math.hypot(S.x - VEH.wl[0], S.z - VEH.wl[1])) * Math.sign(S.v || 1) : 0; VEH.wl = [S.x, S.z];
   if (c.rw.length) { c.wa += mv / (c.rw[0].r || 0.3); const st = THREE.MathUtils.clamp(S.dOn ? (S.steer || 0) * 0.55 : (S.delta || 0) * 1.6 - (S.beta || 0) * 0.9, -0.62, 0.62);
     for (const w of c.rw) { _wq.setFromAxisAngle(c.wAxis, c.wa); if (w.front) w.o.quaternion.setFromAxisAngle(_wUp, st).multiply(_wq); else w.o.quaternion.copy(_wq); } }
-  if (U.rig === undefined) U.rig = carLightRig({ obj: o, kind: c.kind });
+  if (U.rig === undefined) U.rig = carLightRig(VEH.kind === 'taxi' ? { obj: o, kind: 'taxi', ownAndon: true } : { obj: o, kind: c.kind });   /* 運転できるタクシー (模型は camry): 行灯の部品は無いので、屋根に白い行灯と空車の表示灯を足す (前は kind が camry で何も付かなかった) */
   const R = U.rig, night = Math.min(1, NIGHT || 0) > 0.2; if (R) { const on = ((S.blinkT || 0) % 0.75) < 0.42;
-    tailLamp(R, !!(S.brakeLamp || (S.brk || 0) > 0.05), night); headLamp(R, night); turnLamp(R.tl, (S.blink < 0 || S.hazard) && on); turnLamp(R.tr, (S.blink > 0 || S.hazard) && on); if (R.andon) R.andon.visible = night && camMode !== 2; }
+    tailLamp(R, !!(S.brakeLamp || (S.brk || 0) > 0.05), night); headLamp(R, night); turnLamp(R.tl, (S.blink < 0 || S.hazard) && on); turnLamp(R.tr, (S.blink > 0 || S.hazard) && on); if (R.andon) R.andon.visible = night && camMode !== 2;
+    if (R.rev) { R.rev.visible = !!S.rev && camMode !== 2; if (S.rev) R.rev.color.setRGB(2.4, 2.4, 2.3); } }   /* 後退 (R) の間は白い後退灯 (バスと同じ) */
   { const PP = window.__ppl && window.__ppl.PPL; if (PP) PP.dodge = { x: c.x, z: c.z, fx: Math.sin(S.h), fz: Math.cos(S.h), w: 2.4 }; }
 }
 function vehReady() { return !!(GAISEN.cars && GAISEN.cars.deko && GAISEN.ready); }
@@ -19943,17 +19956,19 @@ function hitKnock(it, nx, nz, src) {
   let dx = fx - nx * 0.6, dz = fz - nz * 0.6; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
   it.down = true; it.downT = 0; HIT.down.push(it); HIT.knocks++;
   const D = new THREE.Group(); D.position.set(it.x, it.py, it.z); scene.add(D); hitDetach(it, D);
+  const km = it.k === 'rail' && sp < 8 && P <= 1 ? 'tip' : K.mode;   /* 柵: 遅い (8m/s 未満) と根元から押し倒され、速いと外れて飛ぶ */
+  if (it.k === 'rail') hitBendRail(D, dx, dz, Math.min(0.55, 0.06 + sp * 0.035));   /* 柵の横棒は当たった所でくの字に曲がる */
   if (it.k === 'tree') TREES.lodOn = false;   /* 木の折れた幹 (切り株) は、しなってから折れた時に作る (hitTreeSnap) */
   if (it.tall) hitWireCut(it);
   if (it.k !== 'tree' && sp > 3) hitSpark(it.x, it.py + Math.min(1.2, (it.y1 - it.py) * 0.4), it.z, fx * sp, fz * sp, 18 + sp * 1.5);   /* 柱・標識・街灯に当たると火花 (木は倒れるだけ) */
   hitDustAt(it, fx, fz, sp);
   const h = Math.max(0.6, it.y1 - it.py), lat = 1.2 + Math.random() * 1.5;
-  const d = { it, D, mode: P > 1 && K.mode !== 'tip' ? 'fly' : K.mode, t: 0, dx, dz, h };   /* 木・電柱・信号・標識 (tip) は派手モードでも飛ばさずに根元から倒す */
-  if (P > 1 && K.mode !== 'tip') { const e = P - 1;   /* 派手: 小さい物は飛ぶ。重い物ほど低く */
+  const d = { it, D, mode: P > 1 && km !== 'tip' ? 'fly' : km, t: 0, dx, dz, h };   /* 木・電柱・信号・標識 (tip) は派手モードでも飛ばさずに根元から倒す */
+  if (P > 1 && km !== 'tip') { const e = P - 1;   /* 派手: 小さい物は飛ぶ。重い物ほど低く */
     const heavy = Math.min(1, K.slow * 4), up = (1.8 + sp * 0.18 + Math.random() * 1.5) * (1 + 0.6 * e) * (1 - 0.45 * heavy);
     d.vx = (dx * sp * 0.9 - nx * lat) * (1 + 0.7 * e); d.vz = (dz * sp * 0.9 - nz * lat) * (1 + 0.7 * e); d.vy = Math.min(16, up); d.wx = (Math.random() - 0.5) * 8 * P; d.wy = (Math.random() - 0.5) * 5 * P; d.wz = (Math.random() - 0.5) * 8 * P; d.bounce = 0; d.chain = 0;
     hitGlass(it.x, it.z, it.py + Math.min(3, h * 0.5), d.vx * 0.5, d.vz * 0.5, 8 + 6 * e, HIT_CHIP[K.mat]); }
-  else if (K.mode === 'tip') { d.ax = new THREE.Vector3(dz, 0, -dx); d.th = 0; d.w = Math.min(4, sp * 0.9 / Math.max(1.2, h * 0.6)) + 0.3; d.lie = it.lie || 1.5; d.vs = sp * (it.k === 'tree' || h > 5 ? 0.12 : 0.35); d.landed = false; d.pen0 = Math.max(0, hitFloor(D));
+  else if (km === 'tip') { d.ax = new THREE.Vector3(dz, 0, -dx); d.th = 0; d.w = Math.min(4, sp * 0.9 / Math.max(1.2, h * 0.6)) + 0.3; d.lie = it.lie || 1.5; d.vs = sp * (it.k === 'tree' || h > 5 ? 0.12 : 0.35); d.landed = false; d.pen0 = Math.max(0, hitFloor(D));
     if (it.k === 'tree') { d.bend = { t: 0, dur: Math.max(0.14, 0.36 - sp * 0.011), a: Math.min(0.42, 0.14 + sp * 0.016) }; d.hb = Math.min(h * 0.3, 0.45 + Math.random() * 0.75); } }   /* 木: まずしなって曲がり (bend)、それから幹の途中 (hb: 根元から 0.9〜1.7m) で折れて上が倒れる (ユーザー「引いたら曲がって、そのまま折れていい」) */   /* pen0: 立っているときから地面の下にある分 (木の根元など)。倒れて沈んだ深さはこれを引いて測る */
   else { d.vx = dx * sp * 0.9 - nx * lat; d.vz = dz * sp * 0.9 - nz * lat; d.vy = 1.5 + sp * 0.15 + Math.random() * 1.5; d.wx = (Math.random() - 0.5) * 10; d.wy = (Math.random() - 0.5) * 6; d.wz = (Math.random() - 0.5) * 10; d.bounce = 0; d.chain = 0; }   /* chain: 飛んだ破片も建物で跳ね返り、通り道の物・車に当たる (前は派手モードのときだけ) */
   HIT.deb.push(d); hitDropNear(it);
@@ -20084,6 +20099,21 @@ function hitTreeSnap(d) {
   const by = y0 + hW; hitGlass(it.x, it.z, by, d.dx * 2.5, d.dz * 2.5, MOB ? 4 : 9, 0xb89a6c);   /* 木くず */
   if (typeof wcDust === 'function' && !MOB) wcDust({ x: it.x, y: by - 0.3, z: it.z }, { x: d.dx * 0.6, z: d.dz * 0.6 }, _hC.setRGB(0.62, 0.55, 0.44), 0, 0, 0);
   if (typeof sndOk === 'function' && sndOk() && SND.knockLand) SND.knockLand('wood', 6, it.x, it.z);
+}
+/* 柵の1区間を曲げる: 区間の向き (u) に沿って、まん中ほど押された向き (p) へ大きくずらし (両端は残る)、少し下げる */
+function hitBendGeo(g, ux, uz, px, pz, amt) {
+  const a = g.attributes.position; let L = 0.01; for (let i = 0; i < a.count; i++) L = Math.max(L, Math.abs(a.getX(i) * ux + a.getZ(i) * uz));
+  for (let i = 0; i < a.count; i++) { const s = (a.getX(i) * ux + a.getZ(i) * uz) / L, k = amt * (1 - s * s); a.setXYZ(i, a.getX(i) + px * k, a.getY(i) - k * 0.15, a.getZ(i) + pz * k); }
+  a.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingBox(); g.computeBoundingSphere();
+}
+/* 破片の中の柵 (1本だけの InstancedMesh) を、形を写した Mesh に替えて曲げる。色 (赤白の柵など) は材質へ移す */
+function hitBendRail(D, dx, dz, amt) {
+  for (const c of D.children.slice()) { if (!c.isInstancedMesh) continue; c.getMatrixAt(0, _hM); const g = c.geometry.clone().applyMatrix4(_hM);
+    let mat = c.material; if (c.instanceColor) { c.getColorAt(0, _hC); mat = c.material.clone(); mat.color.multiply(_hC); }
+    _hV.set(0, 0, 1).transformDirection(_hM); let ux = _hV.x, uz = _hV.z; const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;
+    const dp = dx * ux + dz * uz; let px = dx - ux * dp, pz = dz - uz * dp; const pl = Math.hypot(px, pz) || 1;
+    hitBendGeo(g, ux, uz, px / pl, pz / pl, amt);
+    const m = new THREE.Mesh(g, mat); m.castShadow = c.castShadow; D.add(m); D.remove(c); c.dispose(); }
 }
 function hitGlass(x, z, y, vx, vz, n, col) {
   n = Math.round(n); if (HIT.deb.filter(d => d.glass && !d.dead).length > (hitPow() > 1 ? 14 : 6)) return;
@@ -26753,7 +26783,13 @@ function polLoadModel() { POL.mdl = null; POL.mdlLoading = false; POL.mdlDone = 
 const POL_TWO = `
   { float yl = uPolA.x + uPolA.w * smoothstep(uPolA.y, uPolA.z, vCarP.z) * (uPolA.w > 0.0 ? 1.0 - smoothstep(uPolW - 0.2, uPolW - 0.08, abs(vCarP.x)) : 1.0);   /* w < 0: 前の端で線を下げる (横の面も) */   /* 白と黒の境の高さ: 横はタイヤの上あたりで一定。ボンネットの上だけ前の端で線を上げて先を黒く (フェンダーの横の面は線のまま) */
     float white = smoothstep(yl - 0.007, yl + 0.007, vCarP.y);
-    diffuseColor.rgb = mix(vec3(0.014, 0.015, 0.017), vec3(0.70, 0.70, 0.69), white); }
+    vec3 polC = mix(vec3(0.014, 0.015, 0.017), vec3(0.70, 0.70, 0.69), white); float polK = 1.0;
+#ifdef USE_MAP
+    /* 模型の絵 (1枚に窓・ランプ・黒い部品も入っている camry): 暗い所 (窓ガラス・黒い樹脂) と赤・橙のランプは塗らずに元の色のまま */
+    vec3 polT = sampledDiffuseColor.rgb; float polL = dot(polT, vec3(0.2126, 0.7152, 0.0722)), polM = max(polT.r, max(polT.g, polT.b)), polS = polM > 0.0 ? (polM - min(polT.r, min(polT.g, polT.b))) / polM : 0.0;
+    polK = mix(1.0, smoothstep(0.012, 0.035, polL), smoothstep(uPolB - 0.03, uPolB + 0.01, vCarP.y)) * (1.0 - smoothstep(0.62, 0.8, polS) * smoothstep(0.04, 0.09, polL));   /* ランプ = 明るくて色の濃い所 (暗い所は色の濃さがあてにならない)。暗いのを残すのは窓の高さ (窓の下の端 uPolB より上) だけ。下はドアの塗装も絵では暗い */
+#endif
+    diffuseColor.rgb = mix(diffuseColor.rgb, polC, polK); }
   float carLow`;
 function polText(txt, w, h, fs, o = {}) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
@@ -26773,7 +26809,7 @@ function polBadge(g, x, y, r) {
 /* 種類: std = 白黒のセダン (クラウン)、unm = 覆面 (同じクラウンを暗い色で、屋根に磁石の赤色灯を1つ)、mini = ミニパト (小さい車、白黒・短い赤色灯) */
 function polBuildProto(kind = 'std') {
   if (kind === 'std') POL.protoTried = true; const mini = kind === 'mini', unm = kind === 'unm';
-  const mdl0 = mini ? (carModels.find(m => m.real && m.model === 'q_compact') || carModels.find(m => m.real && m.name === 'compact')) : null; if (mini && !mdl0) return null;
+  const mdl0 = null; if (mini) return null;   /* ミニパトは実在の小さい車の模型が手に入るまで作らない (camry のパトカーになる) */
   const mdl = mdl0 || POL.mdl || carModels.find(m => m.real && m.model === 'camry') || carModels.find(m => m.real && m.model === 'crown') || carModels.find(m => m.real && m.model === 'camry') || carModels.find(m => m.real && /sedan|taxi/.test(m.name)); if (!mdl) return null;
   const obj = mdl.obj.clone(true); const lampMats = [];
   dressRealCar(Object.assign({}, mdl, { colors: null, name: 'sedan' }), obj, unm ? 0x2c3036 : 0xffffff, lampMats);
@@ -26805,9 +26841,9 @@ function polBuildProto(kind = 'std') {
   let hlLow = wy + wr * 0.8; { const hb = new THREE.Box3(); obj.traverse(o => { if (!o.isMesh || !o.visible || ![].concat(o.material).some(m => lampMats.includes(m))) return; const b = new THREE.Box3().setFromObject(o); if (b.min.z > zc + L * 0.25) hb.union(b); }); if (!hb.isEmpty() && hb.min.y > y0 + 0.2 && hb.min.y < line) hlLow = hb.min.y; }
   const uA = { value: new THREE.Vector4(line, wzF, Math.max(wzF + 0.25, zF - 0.5), Math.min(0, hlLow - 0.03 - line)) };   /* ボンネットは前の端まで白 (先を黒くするとヘッドライトの上にかぶって見えた) */
   if (!unm) obj.traverse(o => { if (!o.isMesh) return; for (const m of [].concat(o.material)) { if (!m.userData.paint || m.userData.polTwo) continue; m.userData.polTwo = true; m.color.set(0xffffff);
-    const ob = m.onBeforeCompile; m.onBeforeCompile = function (sh) { if (ob) ob.call(this, sh); sh.uniforms.uPolA = uA; sh.uniforms.uPolW = { value: (bb.max.x - bb.min.x) / 2 };
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uPolA; uniform float uPolW;').replace('float carLow', POL_TWO); };
-    m.customProgramCacheKey = () => 'carpaintPol2'; m.needsUpdate = true; } });
+    const ob = m.onBeforeCompile; m.onBeforeCompile = function (sh) { if (ob) ob.call(this, sh); sh.uniforms.uPolA = uA; sh.uniforms.uPolW = { value: (bb.max.x - bb.min.x) / 2 }; sh.uniforms.uPolB = { value: belt };
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uPolA; uniform float uPolW, uPolB;').replace('float carLow', POL_TWO); };
+    m.customProgramCacheKey = () => 'carpaintPol3'; m.needsUpdate = true; } });
   POL.paintInfo = { line, belt, nose, wy, wr, wzF, wzR, zF, zR, y0, H };
   /* 屋根のいちばん高い所 (前後の位置) */
   let roof = { y: bb.max.y - 0.05, z: zc }; for (let z = zc - L * 0.25; z <= zc + L * 0.15; z += 0.05) { const h = castB(0, bb.max.y + 1, z, 0, -1, 0); if (h && h.point.y < bb.max.y + 0.01 && h.point.y >= roof.y) roof = { y: h.point.y, z }; }
@@ -26963,7 +26999,7 @@ function polSpawn(role, near) {
 }
 function polRemove(c) { c.obj.removeFromParent(); const i = POL.cars.indexOf(c); if (i >= 0) POL.cars.splice(i, 1); }
 function polClear() { for (const c of POL.cars.slice()) polRemove(c); for (const L of POL.lights) { L.intensity = 0; L.position.y = -500; } polSirens(0, true); }
-function polReset() { polClear(); POL.heat = 0; POL.star = 0; POL.bustT = 0; POL.busted = 0; POL.escapeT = 0; POL.chased = false; POL.lostT = 0; POL.knock0 = -1; POL.fly0 = -1; POL.wrongT = 0; polHud(); }
+function polReset() { polClear(); POL.heat = 0; POL.star = 0; POL.bustT = 0; POL.busted = 0; POL.escapeT = 0; POL.chased = false; POL.lostT = 0; POL.knock0 = -1; POL.fly0 = -1; POL.wrongT = 0; POL.search = false; POL.chaseT = 0; polHud(); }
 window.__police.reset = polReset; window.__police.load = polLoadModel; window.__polStep = dt => policeUpdate(dt);
 window.__police.spawnAt = (x, z, h, role = 'tail', kind) => { if (!POL.proto) POL.proto = polBuildProto(); polProtos(); polGraph(); const c = polMake(kind); c.x = x; c.z = z; c.h = h; c.role = role; c.y = driveAt(x, z); POL.cars.push(c); polVisual(c, 0.016); return c; };   /* テスト用 */ window.__police.add = (n = 1) => { POL.heat = Math.min(14, POL.heat + n); polStar(); POL.seen = true; POL.seenX = S.x; POL.seenZ = S.z; };
 
@@ -27060,14 +27096,52 @@ function polLurk(c, dt) {
 /* 2台で挟む: 前に回った車がブレーキをかけている (pass, cut>0) 間に、横か後ろの角に付く車がいなければ、近くの後ろの車を横から寄せる役にする。
    どの動きがどれだけ起きたかを POL.ev に数える (前で減速させた秒・横から寄せて当たっていた秒・前と横で挟んでいた秒)。模型の大きさは bodyBox / c.hl・c.hw だけを使う */
 function polTeam(dt) {
-  if (POL.star <= 0) return; const fx = Math.sin(S.h), fz = Math.cos(S.h); let front = null;
+  if (POL.star <= 0) { POL.chaseT = 0; return; } if (POL.seen) POL.chaseT = (POL.chaseT || 0) + dt;
+  const fx = Math.sin(S.h), fz = Math.cos(S.h); let front = null;
   for (const c of POL.cars) { if (c.leave || c.dead || c.role !== 'pass' || !(c.cut > 0)) continue; const ex = c.x - S.x, ez = c.z - S.z, ah = ex * fx + ez * fz; if (ah > 0 && ah < 30 && Math.abs(ex * fz - ez * fx) < 6) { front = c; break; } }
-  const sideOn = POL.t - (POL.sqT ?? -9) < 0.25;
+  POL.front = front; const sideOn = POL.t - (POL.sqT ?? -9) < 0.25, frontOn = POL.t - (POL.fbT ?? -9) < 0.25;
   if (front) { POL.ev.front = +((POL.ev.front || 0) + dt).toFixed(2); if (sideOn) POL.ev.pinch = +((POL.ev.pinch || 0) + dt).toFixed(2); }
+  if (frontOn) POL.ev.block = +((POL.ev.block || 0) + dt).toFixed(2);   /* 前の車にバスが当たって押さえられていた秒 */
   if (sideOn) POL.ev.side = +((POL.ev.side || 0) + dt).toFixed(2);
-  if (!front || POL.cars.some(c => !c.leave && !c.dead && (c.role === 'ram' || c.role === 'pit') && Math.hypot(c.x - S.x, c.z - S.z) < 40)) return;
-  let best = null, bd = 60; for (const c of POL.cars) { if (c === front || c.leave || c.dead || c.wall || c.lurk || c.dash || c.role !== 'tail') continue; const d = Math.hypot(c.x - S.x, c.z - S.z); if (d < bd) { bd = d; best = c; } }
-  if (best) { best.role = 'ram'; best.tailT = 0; POL.ev.team = (POL.ev.team || 0) + 1; }
+  const free = c => !c.leave && !c.dead && !c.wall && !c.lurk && !c.dash && !c.slot;
+  const near = POL.cars.filter(c => free(c) && Math.hypot(c.x - S.x, c.z - S.z) < 120);
+  /* 追跡が続いたら (8秒〜) 2台で挟みにいく: 前に回る役がいなければ、いちばん前寄りの車を前へ (9秒に1回まで) */
+  POL.pinchT = (POL.pinchT || 0) - dt;
+  if (!front && POL.seen && POL.chaseT > 8 && near.length >= 2 && POL.pinchT <= 0 && Math.abs(S.v) > 5 && !near.some(c => c.role === 'pass')) {
+    const ahd = c => (c.x - S.x) * fx + (c.z - S.z) * fz; const f = near.slice().sort((a, b) => ahd(b) - ahd(a))[0]; f.role = 'pass'; f.cut = 0; f.tailT = 0; POL.pinchT = 9; POL.ev.team = (POL.ev.team || 0) + 1; }
+  if (!front) return;
+  /* 前の車がブレーキをかけている: 横に付く車がいなければ、前の車と反対側の横 (道のある側) に1台付ける */
+  if (POL.t < (POL.ramT || 0) || near.some(c => c !== front && (c.role === 'ram' || c.role === 'pit') && Math.hypot(c.x - S.x, c.z - S.z) < 70)) return;   /* 横の役は1台 (4秒に1回まで替える。毎フレーム替わっていた) */
+  let best = null, bd = 1e9; for (const c of near) { if (c === front || c.role === 'pass') continue; const d = Math.hypot(c.x - S.x, c.z - S.z); if (d < bd) { bd = d; best = c; } }
+  if (best) { best.role = 'ram'; best.tailT = 0; best.sqT = 0; POL.ramT = POL.t + 4; POL.ev.team = (POL.ev.team || 0) + 1;
+    /* 前の車と反対側の横から (そちらが車道でなければ同じ側)。前の車が左寄りなら右から = 逃げ道をふさぐ */
+    const BB = bodyBox(), so = BB.hw + best.hw, ok = sg => onCarriageway(S.x + BB.rx * sg * so, S.z + BB.rz * sg * so, 0.4) && onCarriageway(S.x + BB.rx * sg * so - BB.fx * 6, S.z + BB.rz * sg * so - BB.fz * 6, 0.4);
+    const want = -(front.side || 1); best.side = ok(want) || !ok(-want) ? want : -want; }
+}
+/* 捜索: 見失ったら (2.5秒)、最後に見た所・向き・速さから、逃げた先を道のつながりでたどって予想する。
+   1台目は予想した先 (見失ってからの時間ぶん先) へ、ほかは最後に見た所のまわりの交差点を手分けして見に行く (同じ所へ2台行かない)。速さは 6割ほど。
+   見つかれば「発見」で追跡に戻り、見つからないまま時間が過ぎると星が1つずつ減って、0 で「捜索打ち切り」 */
+function polSearchStart() {
+  const G = POL.graph; POL.search = true; POL.sPts = []; POL.sSeen = new Set(); polMsg('見失った — 捜索中', 2);
+  if (!G) return; const hx0 = Math.sin(POL.seenH ?? S.h), hz0 = Math.cos(POL.seenH ?? S.h);
+  /* 逃げた先の予想: 最後の向きにいちばん近い道を (速さ × 6秒、60〜200m) たどる。途中の交差点も候補に */
+  let n = polNearest(POL.seenX + hx0 * 10, POL.seenZ + hz0 * 10, hx0, hz0), hx = hx0, hz = hz0, dist = 0; const want = Math.max(60, Math.min(200, (POL.seenV || 10) * 6)), seen = new Set();
+  while (n && dist < want) { seen.add(n.k); let best = null, bd = 0.3; for (const e of G.E.get(n.k) || []) { if (seen.has(e.to)) continue; const [dx, dz] = polEdgeDir(e), dot = dx * hx + dz * hz; if (dot > bd) { bd = dot; best = e; } }
+    if (!best) break; const m = G.N.get(best.to), l = Math.hypot(m.x - n.x, m.z - n.z) || 1; hx = (m.x - n.x) / l; hz = (m.z - n.z) / l; dist += best.w.L; n = m; if ((G.E.get(n.k) || []).length >= 3) POL.sPts.push([n.x, n.z, 1]); }
+  if (n) POL.sPts.unshift([n.x, n.z, 2]);
+  /* まわりの交差点 (最後に見た所から 30〜180m) */
+  const gx = Math.floor(POL.seenX / 60), gz = Math.floor(POL.seenZ / 60), ring = [];
+  for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) for (const k of G.grid.get((gx + a) + ',' + (gz + b)) || []) { const m = G.N.get(k), d = Math.hypot(m.x - POL.seenX, m.z - POL.seenZ); if (d > 30 && d < 180 && (G.E.get(k) || []).length >= 3) ring.push([m.x, m.z, 0, d]); }
+  ring.sort(() => Math.random() - 0.5); POL.sPts.push(...ring.slice(0, 14));
+  /* 予想した先へは、いちばん近い車を */
+  const cs = POL.cars.filter(c => !c.leave && !c.dead && !c.wall && !c.lurk); if (POL.sPts[0]) cs.sort((a, b) => Math.hypot(a.x - POL.sPts[0][0], a.z - POL.sPts[0][1]) - Math.hypot(b.x - POL.sPts[0][0], b.z - POL.sPts[0][1]));
+  for (const c of cs) { const q = polSearchNext(c); c.sx = q[0]; c.sz = q[1]; c.path = null; c.planT = 0; c.role = 'tail'; c.slot = null; c.dash = null; }
+}
+function polSearchNext(c) {
+  const P = POL.sPts || []; let bi = -1, bs = -1e9;
+  for (let i = 0; i < P.length; i++) { if (POL.sSeen.has(i)) continue; const d = Math.hypot(P[i][0] - c.x, P[i][1] - c.z), sc = P[i][2] * 120 - d; if (sc > bs) { bs = sc; bi = i; } }
+  if (bi < 0) return [POL.seenX + (Math.random() - 0.5) * 220, POL.seenZ + (Math.random() - 0.5) * 220];
+  POL.sSeen.add(bi); return [P[bi][0], P[bi][1]];
 }
 /* 包囲の持ち場: 前・後ろ・左・右 (自分の車の車体の向き) */
 function polSurroundSlots() {
@@ -27088,11 +27162,11 @@ function polDrive(c, dt, i) {
   let vmax = POL.VMAX[Math.max(1, POL.star)] * (c.leave ? 0.6 : 1) * (c.vk || 1);
   if (!c.leave && d > 12) vmax = Math.max(vmax, Math.min(36, Math.abs(S.v) * 1.1 + Math.min(6, (d - 12) * 0.15) + Math.min(8, Math.max(0, d - 40) * 0.05)));   /* 離れている間は追いつける速さまで上げる (遅いと出ても見えないまま置いていかれる) */
   let tx, tz, vT = vmax, direct = false;
-  c.planT -= dt; c.squeeze = false;
+  c.planT -= dt; c.squeeze = false; c.block = false;
   /* 引き上げる: プレイヤーから離れる向きに道をたどる */
   if (c.leave) { if (c.planT <= 0 || !c.path) { c.planT = 4; const ax = c.x + (c.x - S.x), az = c.z + (c.z - S.z); polPlan(c, ax + (Math.random() - 0.5) * 80, az + (Math.random() - 0.5) * 80); } }
   /* 道をふさぐ (星4〜): 置いた所で横向きに止まり、プレイヤーが通り過ぎたら追いかけに加わる */
-  else if (c.wall) { c.vx *= Math.exp(-dt * 3); c.vz *= Math.exp(-dt * 3); c.v = 0; const behind = (c.x - S.x) * pfx + (c.z - S.z) * pfz; if (behind < -25 || d > 260) { c.wall = false; c.role = 'tail'; } return; }
+  else if (c.wall) { c.vx *= Math.exp(-dt * 3); c.vz *= Math.exp(-dt * 3); c.v = 0; const behind = (c.x - S.x) * pfx + (c.z - S.z) * pfz; if (behind < -25 || d > 260 || d > 90 && behind / Math.max(1, d) < 0.3 && Math.abs(S.v) > 4) { c.wall = false; c.role = 'tail'; } return; }   /* 通り過ぎた・別の道へそれた: 追いかけに加わる */
   else {
     const near = d < 45 && POL.seen;
     if (near && polSegOnRoad(c.x, c.z, bcx, bcz)) direct = true;
@@ -27110,9 +27184,12 @@ function polDrive(c, dt, i) {
     if (c.slot && POL.surround) {   /* 包囲: 前・後ろ・左・右の持ち場へ寄って止まる */
       const S0 = c.slot, ds = Math.hypot(S0.x - c.x, S0.z - c.z); tx = S0.x; tz = S0.z; vT = ds < 2.5 ? 0 : Math.min(vmax, 2 + ds * 0.8);
       if (ds < 4) c.h += _pAng(S0.h - c.h) * Math.min(1, dt * 1.5);
-    } else if (c.role === 'ram') {   /* 星1〜 (ユーザー「横から妨害とかもいい」) */   /* 横に並んでから車体を当てる */
-      if (rel < -BB.hl - 2) { tx = px + prx * side * (BB.hw + 2.6); tz = pz + prz * side * (BB.hw + 2.6); vT = S.v + 7; }
-      else { const g = BB.hw + c.hw - 0.15; tx = px + prx * side * g + pfx * 1.0; tz = pz + prz * side * g + pfz * 1.0; vT = S.v + 1.2; c.squeeze = true; }   /* 横に並んで寄せる (強くは当てない。止めるのが目的) */
+    } else if (c.role === 'ram') {
+      if (!(c.rmSw > POL.t - 1.5)) { const so = BB.hw + c.hw, ok = sg => onCarriageway(bcx + prx * sg * so, bcz + prz * sg * so, 0.4); if (!ok(side) && ok(-side)) { c.side = -side; c.rmSw = POL.t; } }   /* 星1〜 (ユーザー「横から妨害とかもいい」) */   /* 横に並んでから車体を当てる */
+      if (rel < -BB.hl - 2) { c.sqT = 0; tx = px + prx * c.side * (BB.hw + 2.6); tz = pz + prz * c.side * (BB.hw + 2.6); vT = S.v + 7; }
+      else { c.sqT = (c.sqT || 0) + dt; const g = BB.hw + c.hw - 0.15 - Math.min(0.3, c.sqT * 0.1), fw = 1.0 + Math.min(BB.hl * 0.6, c.sqT * 0.5);   /* 横に並んで寄せる (強くは当てない。止めるのが目的)。並んでいる間に少しずつ強く寄せ、前へ出る */
+        tx = px + prx * c.side * g + pfx * fw; tz = pz + prz * c.side * g + pfz * fw; vT = S.v + 1.2; c.squeeze = true;
+        if (c.sqT > 1.5 && Math.abs(S.v) < 9) { tx = px + prx * c.side * (BB.hw * 0.4) + pfx * (BB.hl + 3); tz = pz + prz * c.side * (BB.hw * 0.4) + pfz * (BB.hl + 3); vT = Math.max(0, S.v - 0.5); }   /* 遅くなったら鼻先をバスの前へ入れて止めにくる */ }
     } else if (c.role === 'pit') {   /* PIT: 後ろの角の横に並び (前の角がバスの後輪のあたり)、そこからハンドルを切って後ろの角を横へ押し、回して止める。正面からは突っ込まない */
       c.pitT = (c.pitT || 0) + dt; const qx = bcx + pfx * S.v * 0.25, qz = bcz + pfz * S.v * 0.25, so = BB.hw + c.hw + 0.35, along = -(BB.hl - c.hl * 0.55);
       /* 道のある側から行く (左の路肩・自転車道には止めてある車がある): 持ち場が車道でなければ反対側へ */
@@ -27124,8 +27201,15 @@ function polDrive(c, dt, i) {
       else { tx = qx + pfx * (along + 5) + prx * sd2 * (BB.hw * 0.2); tz = qz + pfz * (along + 5) + prz * sd2 * (BB.hw * 0.2); vT = S.v + 1.5; }   /* 切り込む */
       if (c.pitT > 10 || Math.abs(S.v) < 3) { c.role = 'pass'; c.cut = 0; }
     } else if (c.role === 'pass') {   /* 追い抜いて前に入り、ブレーキで減速させる (星3〜は最後に横を向いて止まる)。ユーザー「前に回ってブレーキとかはめっちゃいい」 */
-      if (rel < BB.hl + 8) { c.cut = 0; tx = px + prx * side * (BB.hw + 2.8) + pfx * (BB.hl + 14); tz = pz + prz * side * (BB.hw + 2.8) + pfz * (BB.hl + 14); vT = S.v + 9; }
-      else { tx = px + pfx * (BB.hl + 12) + prx * side * 1.3; tz = pz + pfz * (BB.hl + 12) + prz * side * 1.3;   /* 少し横にずらす (真ん前だとバスの陰で見えない) */ c.cut = (c.cut || 0) + dt; vT = Math.max(0, S.v - 3 - c.cut * 3); if (c.cut > 1.2 && POL.star >= 3) { /* 横を向く */ const want = S.h + side * Math.PI / 2; c.h += _pAng(want - c.h) * Math.min(1, dt * 2.5); vT = 0; } }
+      /* 一度前に入ったら、バスが横に並ぶまで前に居続ける (前は 8m まで近づかれると加速して離れ、ブレーキが 1〜2秒で終わっていた) */
+      const inFront = c.cut > 0 ? rel > BB.hl + c.hl * 0.6 : rel > BB.hl + c.hl + 6;
+      if (!inFront) { c.cut = 0; tx = px + prx * side * (BB.hw + 2.8) + pfx * (BB.hl + 14); tz = pz + prz * side * (BB.hw + 2.8) + pfz * (BB.hl + 14); vT = S.v + 9; }
+      else { c.cut = (c.cut || 0) + dt; c.block = true;
+        /* バスの進む先 (バスの横の動きについていく) の少し横 (真ん前だとバスの陰で見えない) に入り、間を詰めながらゆっくり長くブレーキ */
+        const gap = BB.hl + c.hl + 1.5 + Math.max(0, 7 - c.cut * 2.5), lo = Math.min(1.3, 0.4 + c.cut * 0.15);
+        tx = px + pfx * (gap + 6) + prx * side * lo; tz = pz + pfz * (gap + 6) + prz * side * lo;
+        const brake = Math.min(3.2, 0.6 + c.cut * 0.45); vT = Math.max(0, S.v - brake + THREE.MathUtils.clamp((rel - gap) * -0.9, -5, 3));
+        if (c.cut > 3.5 && Math.abs(S.v) < 8 && POL.star >= 3) { /* 遅くなったら横を向いて道をふさぐ */ const want = S.h + side * Math.PI / 2; c.h += _pAng(want - c.h) * Math.min(1, dt * 2.5); vT = 0; } }
     } else {   /* 後ろにぴったり付いて押す */
       if (rel > -BB.hl) { tx = px + prx * side * (BB.hw + 1.6); tz = pz + prz * side * (BB.hw + 1.6); vT = Math.max(4, S.v + 2); } else {   /* 横か前にいる: 横に寄せて囲む */
       tx = px - pfx * (BB.hl + 6); tz = pz - pfz * (BB.hl + 6); const gap = -rel - BB.hl - 6; vT = Math.max(0, S.v + THREE.MathUtils.clamp(gap * 0.9, -8, POL.star >= 2 ? 9 : 6));   /* 後ろからは押さない (ユーザー「あんまり押してきたりはすんなよ後ろからは」): 6m あけて付く */
@@ -27143,9 +27227,10 @@ function polDrive(c, dt, i) {
     for (let m = m0; m < P.length - 1 && s < 12 + c.v * 1.5; m++) { const a = Math.atan2(P[m + 1][0] - P[m][0], P[m + 1][1] - P[m][1]); turn = Math.max(turn, Math.abs(_pAng(a - a0)) * (1 - 0.6 * s / (12 + c.v * 1.5))); s += 2; }
     vT = Math.min(vmax, 5 + vmax * Math.max(0, 1 - turn / 1.4));
     /* 交差点の手前では、サイレンを鳴らしたまま減速してから進む (本物の緊急走行: 交差点は徐行して左右を見る)。8m 手前で約 22km/h、そこから先は加速 */
-    if (c.jn && !c.leave) for (const J of c.jn) { const jx = J[0] - c.x, jz = J[1] - c.z, ja = jx * fx + jz * fz; if (ja > 1 && ja < 45 && Math.abs(jx * fz - jz * fx) < 9) { vT = Math.min(vT, 6 + Math.max(0, ja - 8) * 0.55); break; } }
+    if (c.jn && !c.leave) for (const J of c.jn) { const jx = J[0] - c.x, jz = J[1] - c.z, ja = jx * fx + jz * fz; if (ja > 1 && ja < 45 && Math.abs(jx * fz - jz * fx) < 9) { const chase = POL.seen && !POL.search && d < 160; vT = Math.min(vT, (chase ? 10 : 6) + Math.max(0, ja - 8) * (chase ? 0.7 : 0.55)); break; } }   /* 追っている最中 (見えている・近い) は 36km/h まで、離れた所・捜索中は 22km/h まで落とす */
     if (c.role === 'pass' && POL.seen && dx * pfx + dz * pfz < -10) vT = Math.min(vT, Math.max(6, Math.abs(S.v) * 0.75));   /* 前で待ち、追いつかせる */
-    if (c.pi >= P.length - 3) { c.path = null; c.planT = 0; if (!POL.seen && !c.leave) { c.sx = POL.seenX + (Math.random() - 0.5) * 220; c.sz = POL.seenZ + (Math.random() - 0.5) * 220; } }   /* 見失った所に着いた: 1台ずつそのまわりの別の所を探す */
+    if (POL.search && !c.leave) vT = Math.min(vT, vmax * 0.62);   /* 捜索中: 速さを落として左右を見ながら走る */
+    if (c.pi >= P.length - 3) { c.path = null; c.planT = 0; if (!POL.seen && !c.leave) { const q = polSearchNext(c); c.sx = q[0]; c.sz = q[1]; } }   /* 探す所に着いた: 次の (まだ誰も見ていない) 所へ */
   } else { tx = c.x + fx * 10; tz = c.z + fz * 10; vT = 0; }
   /* 前の一般車・ほかのパトカーにはなるべく突っ込まない (近い場合は少し右へよける) */
   for (const o of traffic) { if (o.parked || o.fly || Math.abs(o.x - c.x) > 16 || Math.abs(o.z - c.z) > 16) continue; const ex = o.x - c.x, ez = o.z - c.z, ah = ex * fx + ez * fz, sd = ex * fz - ez * fx; if (ah > 0 && ah < 10 + c.v * 0.6 && Math.abs(sd) < 2.4) { const sh = sd > 0.4 ? 1 : 3; tx -= Math.cos(c.h) * sh * (sd > 0.4 ? -1 : 1); tz += Math.sin(c.h) * sh * (sd > 0.4 ? -1 : 1); if (!direct && ah < 7) vT = Math.min(vT, Math.max(7, (o.v || 0) + 4)); } }   /* 右から追い越す (一般車は左へ寄っている) */
@@ -27212,20 +27297,28 @@ function polDropBar(c, nx, nz) {
   if (typeof CR !== 'undefined') { CR.parts.push(it); while (CR.parts.length > CR.MAX) { const o = CR.parts.shift(), i = HIT.down.indexOf(o); if (i >= 0) HIT.down.splice(i, 1); if (o.down) hitRestore(o); } }
   if (typeof hitGlass === 'function') hitGlass(c.x, c.z, c.y + 1.6, -nx * 3, -nz * 3, 20, 0xb02a20);
 }
+/* 向きのある2つの箱の重なり (分離軸): 重なっていれば、押し出す向き (a → b) と深さ。前は中心からの近似 (パトカーの長さの 6割) で、鼻先が相手の車に入ったままになっていた */
+function polPen(ax, az, ah, ahl, ahw, bx, bz, bh, bhl, bhw) {
+  const af = [Math.sin(ah), Math.cos(ah)], ar = [Math.cos(ah), -Math.sin(ah)], bf = [Math.sin(bh), Math.cos(bh)], br = [Math.cos(bh), -Math.sin(bh)], dx = bx - ax, dz = bz - az; let best = null;
+  for (const u of [af, ar, bf, br]) { const ra = ahl * Math.abs(af[0] * u[0] + af[1] * u[1]) + ahw * Math.abs(ar[0] * u[0] + ar[1] * u[1]), rb = bhl * Math.abs(bf[0] * u[0] + bf[1] * u[1]) + bhw * Math.abs(br[0] * u[0] + br[1] * u[1]);
+    const d = dx * u[0] + dz * u[1], o = ra + rb - Math.abs(d); if (o <= 0) return null; if (!best || o < best.pen) best = { pen: o, nx: u[0] * (d >= 0 ? 1 : -1), nz: u[1] * (d >= 0 ? 1 : -1) }; }
+  return best;
+}
 /* 当たり: パトカーとプレイヤー・パトカーどうし・一般車 */
 function polCollide(c) {
   const BB = bodyBox(), bcx = S.x + BB.fx * BB.zc, bcz = S.z + BB.fz * BB.zc;
   const pcx = c.x + Math.sin(c.h) * c.zc, pcz = c.z + Math.cos(c.h) * c.zc;
-  if (Math.abs(pcx - bcx) < 16 && Math.abs(pcz - bcz) < 16 && obbHit(bcx, bcz, BB.th, BB.hl, BB.hw, pcx, pcz, c.h, c.hl, c.hw)) {
-    /* 押し出す向き: バスの箱の中の、パトカーの中心から一番近い面 */
-    const ex = pcx - bcx, ez = pcz - bcz, ah = ex * BB.fx + ez * BB.fz, sd = ex * BB.rx + ez * BB.rz;
-    const penL = BB.hl + c.hl * 0.6 - Math.abs(ah), penS = BB.hw + c.hw * 0.9 - Math.abs(sd); let nx, nz, pen;
-    if (penS < penL) { const s = sd >= 0 ? 1 : -1; nx = BB.rx * s; nz = BB.rz * s; pen = penS; } else { const s = ah >= 0 ? 1 : -1; nx = BB.fx * s; nz = BB.fz * s; pen = penL; }
-    pen = Math.max(0.05, Math.min(1.5, pen));
+  const PP = Math.abs(pcx - bcx) < 16 && Math.abs(pcz - bcz) < 16 ? polPen(bcx, bcz, BB.th, BB.hl, BB.hw, pcx, pcz, c.h, c.hl, c.hw) : null;
+  if (PP) {
+    /* 押し出す向き: 2つの箱の重なりがいちばん浅い向き (バス → パトカー)。横からの当たりか前後かは、その向きがバスの横向きに近いかで */
+    const ex = pcx - bcx, ez = pcz - bcz, ah = ex * BB.fx + ez * BB.fz; let nx = PP.nx, nz = PP.nz, pen = Math.min(2.5, PP.pen) + 0.02;
+    const sideHit = Math.abs(nx * BB.rx + nz * BB.rz) > Math.abs(nx * BB.fx + nz * BB.fz), penS = sideHit ? 0 : 1, penL = sideHit ? 1 : 0;
     const bvx = BB.fx * S.v, bvz = BB.fz * S.v, vrel = (c.vx - bvx) * nx + (c.vz - bvz) * nz;   /* <0: 近づいている */
     const mB = typeof VEH !== 'undefined' && VEH.on ? 8000 : 11000, mP = 1700, kB = mP / (mB + mP), kP = mB / (mB + mP);
     c.x += nx * pen * kP; c.z += nz * pen * kP; S.x -= nx * pen * kB; S.z -= nz * pen * kB;
-    if (c.squeeze && penS < penL) { S.v *= 0.985; POL.sqT = POL.t; }   /* 横から寄せられている間は少しずつ遅くなる */
+    const dtC = POL.dt || 1 / 60, pinch = POL.front && POL.front !== c;
+    if (c.squeeze && penS < penL) { S.v *= Math.exp(-dtC * (pinch ? 1.1 : 0.6)); POL.sqT = POL.t; }   /* 横から寄せられている間は少しずつ遅くなる (前と横で挟まれるともっと) */
+    if (c.block && penS >= penL && ah > 0) { S.v *= Math.exp(-dtC * 0.9); POL.fbT = POL.t; }   /* 前でブレーキをかけるパトカーに当たっている: 押しても重くて進めない */
     if (vrel < 0) { const j = -vrel * 1.35; c.vx += nx * j * kP; c.vz += nz * j * kP; const dvB = j * kB; S.v -= (nx * BB.fx + nz * BB.fz) * dvB;
       const imp = -vrel; c.stun = Math.max(c.stun, Math.min(1.6, imp * 0.12));
       /* 横から当てられた: バスの向きが少し振られる */
@@ -27239,7 +27332,9 @@ function polCollide(c) {
         const myIn = -(bvx * nx + bvz * nz), hisIn = c.vx * -nx + c.vz * -nz; if (myIn > hisIn + 1 && imp > 4) polHeat(0.5, 'pol'); } }
   }
   /* パトカーどうし */
-  for (const o of POL.cars) { if (o === c) continue; const ex = o.x - c.x, ez = o.z - c.z, d = Math.hypot(ex, ez), R = (c.hw + o.hw) * 1.75; if (d < R && d > 0.01) { const p = (R - d) / 2, ux = ex / d, uz = ez / d; o.x += ux * p; o.z += uz * p; c.x -= ux * p; c.z -= uz * p; const vr = (o.vx - c.vx) * ux + (o.vz - c.vz) * uz; if (vr < 0) { o.vx -= ux * vr * 0.6; o.vz -= uz * vr * 0.6; c.vx += ux * vr * 0.6; c.vz += uz * vr * 0.6; if (-vr > 5) { const CR = window.__crash; if (CR && CR.at) { CR.at(c.obj, o.x, o.z, -vr, -ux * 3, -uz * 3); CR.at(o.obj, c.x, c.z, -vr, ux * 3, uz * 3); } } } } }
+  for (const o of POL.cars) { if (o === c || Math.abs(o.x - c.x) > 12 || Math.abs(o.z - c.z) > 12) continue;
+    const Q = polPen(c.x + Math.sin(c.h) * c.zc, c.z + Math.cos(c.h) * c.zc, c.h, c.hl + 0.15, c.hw + 0.15, o.x + Math.sin(o.h) * o.zc, o.z + Math.cos(o.h) * o.zc, o.h, o.hl + 0.15, o.hw + 0.15);   /* 前は丸 (半径 = 幅の 1.75倍 ≒ 3.2m) で見ていて、縦に並ぶと車の長さ (約 4.8m) の分だけ重なっていた */
+    if (Q) { const ux = Q.nx, uz = Q.nz, p = Math.min(2, Q.pen) / 2, cw = c.wall ? 0.15 : 1, ow = o.wall ? 0.15 : 1, k = 2 / (cw + ow); o.x += ux * p * ow * k; o.z += uz * p * ow * k; c.x -= ux * p * cw * k; c.z -= uz * p * cw * k;   /* 道をふさいで止まっている車は動きにくい */ const vr = (o.vx - c.vx) * ux + (o.vz - c.vz) * uz; if (vr < 0) { o.vx -= ux * vr * 0.6; o.vz -= uz * vr * 0.6; c.vx += ux * vr * 0.6; c.vz += uz * vr * 0.6; if (-vr > 5) { const CR = window.__crash; if (CR && CR.at) { CR.at(c.obj, o.x, o.z, -vr, -ux * 3, -uz * 3); CR.at(o.obj, c.x, c.z, -vr, ux * 3, uz * 3); } } } } }
   /* 一般車: 速ければはね飛ばす、遅ければ押す */
   const sp = Math.hypot(c.vx, c.vz);
   for (const o of traffic) { if (o.parked || o.fly || o.hitCar || Math.abs(o.x - c.x) > 7 || Math.abs(o.z - c.z) > 7) continue;
@@ -27335,7 +27430,7 @@ function polYield(dt) {
 
 /* ---------- まいフレーム ---------- */
 function policeUpdate(dt) {
-  if (!POL.on || !(dt > 0)) return; const t0 = performance.now(); POL.t += dt;
+  if (!POL.on || !(dt > 0)) return; const t0 = performance.now(); POL.t += dt; POL.dt = dt;
   const drive = state === 'race' || state === 'free';
   if (!POL.mdlDone && !POL.mdlLoading) polLoadModel();
   if (!POL.proto && !POL.protoTried && POL.mdlDone && carModels.some(m => m.real) && (drive || POL.t > 3)) { try { POL.proto = polBuildProto(); polProtos(); } catch (e) { polProtoFail(e); } }   /* 先に作っておく (走り出してから作ると一瞬止まる) */
@@ -27345,33 +27440,39 @@ function policeUpdate(dt) {
   if (POL.msgT > 0) { POL.msgT -= dt; if (POL.msgT <= 0) polMsgEl.hidden = true; }
   /* 確保の演出中 */
   if (POL.busted > 0) { POL.busted -= dt; S.v *= Math.exp(-dt * 4); polFlashEl.style.opacity = 0.5 + 0.5 * Math.sin(POL.t * 12); for (const c of POL.cars) { polVisual(c, dt); } polSirens(dt); polLights();
-    if (POL.busted <= 0) { polFlashEl.style.opacity = 0; for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; c.slot = null; } POL.heat = 0; POL.star = 0; POL.lastStar = 0; POL.chased = false; POL.lostT = 0; POL.bustT = 0; POL.knock0 = -1; POL.fly0 = -1; POL.wall0 = undefined; POL.grace = POL.t + 8; polMsg('確保 — そのまま続けられます', 2.2); }   /* ゲームオーバーにしない: その場で再開、パトカーは引き上げる */
+    if (POL.busted <= 0) { polFlashEl.style.opacity = 0; for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; c.slot = null; } POL.heat = 0; POL.star = 0; POL.lastStar = 0; POL.chased = false; POL.lostT = 0; POL.bustT = 0; POL.knock0 = -1; POL.fly0 = -1; POL.wall0 = undefined; POL.grace = POL.t + 8; POL.search = false; POL.chaseT = 0; polMsg('確保 — そのまま続けられます', 2.2); }   /* ゲームオーバーにしない: その場で再開、パトカーは引き上げる */
     POL.ms = performance.now() - t0; return; }
   polCrimes(dt);
   /* 見られているか: 近いパトカー (60m 以内で前を向いている or 25m 以内) */
   let seen = false; for (const c of POL.cars) { if (c.leave || c.wall || c.dead) continue; const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz); if (d < 90 || d < 120 && (dx * Math.sin(c.h) + dz * Math.cos(c.h)) / d > 0.2) { seen = true; break; } }
   if (POL.star > 0 && POL.t - (POL.starT || 0) < 10) seen = true;   /* 星が付いた (増えた) 直後 10秒は場所が無線で伝わっている */
-  POL.seen = seen; if (seen) { POL.seenX = S.x; POL.seenZ = S.z; POL.lostT = 0; for (const c of POL.cars) c.sx = c.sz = undefined; } else POL.lostT += dt;
+  POL.seen = seen; if (seen) { POL.seenX = S.x; POL.seenZ = S.z; POL.seenH = S.h; POL.seenV = Math.abs(S.v); POL.lostT = 0; for (const c of POL.cars) c.sx = c.sz = undefined;
+    if (POL.search) { POL.search = false; POL.ev.found = (POL.ev.found || 0) + 1; polMsg('発見された！', 1.6); POL.starT = POL.t; } }   /* 捜索中に見つかった: 無線で全車に (近くへ出し直しも) */
+  else { POL.lostT += dt; if (POL.star > 0 && POL.lostT > 2.5 && !POL.search) polSearchStart(); if (POL.search) POL.ev.search = +((POL.ev.search || 0) + dt).toFixed(2); }
   /* 手配度が下がる: 見られていない時間が続くと星が1つずつ減る。星が無いうちは何もしなければ少しずつ減る */
-  if (POL.star > 0) { const need = 12 + POL.star * 4; if (POL.lostT > need) { POL.star--; POL.lostT = 0; POL.heat = POL.star ? POL.TH[POL.star - 1] : 0; if (POL.star === 0) { polMsg('逃げ切った！', 2.6, true); for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; } } } }
+  if (POL.star > 0) { const need = 12 + POL.star * 4; if (POL.lostT > need) { POL.star--; POL.lostT = 0; POL.heat = POL.star ? POL.TH[POL.star - 1] : 0; if (POL.star === 0) { POL.search = false; POL.ev.gaveup = (POL.ev.gaveup || 0) + 1; polMsg('捜索打ち切り — 逃げ切った！', 2.6, true); for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; } } } }
   else POL.heat = Math.max(0, POL.heat - dt * 0.06);
   if (POL.star !== POL.lastStar) { if (POL.star > (POL.lastStar || 0)) { POL.starT = POL.t; POL.spawnT = Math.min(POL.spawnT, 0); } POL.lastStar = POL.star; }
   /* 台数を合わせる: 足りなければ遠くに出す (0.8秒に1台まで) */
-  const want = POL.MAXC[POL.star]; const active = POL.cars.filter(c => !c.leave);
+  const want = POL.MAXC[POL.star] + (POL.star === 1 && POL.chaseT > 12 ? 1 : 0); const active = POL.cars.filter(c => !c.leave);   /* 星1 でも追跡が 12秒続くと応援が1台来る (挟めるように) */
   POL.spawnT -= dt;
-  if (active.length < want && POL.spawnT <= 0) { POL.spawnT = 0.8; const roles = ['tail', 'ram', 'pass', 'ram', 'tail', 'pass', 'ram']; const nr = roles[active.length % roles.length]; polSpawn(nr); }
+  if (active.length < want && POL.spawnT <= 0 && !POL.search) {   /* 捜索中は新しく出さない (今の位置の近くに出すと、見失ったのに見つかってしまう) */ POL.spawnT = 0.8; const roles = ['tail', 'ram', 'pass', 'ram', 'tail', 'pass', 'ram']; const nr = roles[active.length % roles.length]; polSpawn(nr); }
   if (active.length > want + 1 + active.filter(c => c.lurk || c.dash).length) { const far = active.filter(c => !c.lurk && !c.dash).sort((a, b) => Math.hypot(b.x - S.x, b.z - S.z) - Math.hypot(a.x - S.x, a.z - S.z))[0]; far.leave = true; far.siren = false; }
   /* 星4〜: 前の道を2台でふさぐ (20秒に1回) */
-  POL.blockT -= dt; if (POL.star >= 2 && POL.blockT <= 0 && S.v > 8) { POL.blockT = 20; const n = polNearest(S.x + Math.sin(S.h) * 130, S.z + Math.cos(S.h) * 130, Math.sin(S.h), Math.cos(S.h));
+  POL.blockT -= dt; if (POL.star >= 2 && POL.seen && !POL.search && POL.blockT <= 0 && S.v > 8) {   /* 待ち伏せ・道をふさぐのは場所が分かっている時だけ */ POL.blockT = 20; const n = polNearest(S.x + Math.sin(S.h) * 130, S.z + Math.cos(S.h) * 130, Math.sin(S.h), Math.cos(S.h));
     if (n) { const dx = n.x - S.x, dz = n.z - S.z, d = Math.hypot(dx, dz); if (d > 70 && d < 200 && (dx * Math.sin(S.h) + dz * Math.cos(S.h)) / d > 0.85 && polSegOnRoad(n.x - 3, n.z, n.x + 3, n.z)) {
       const hh = Math.atan2(dx, dz) + Math.PI / 2; for (const s of [-1, 1]) { const c = polMake(); c.x = n.x + Math.sin(hh) * s * 2.6; c.z = n.z + Math.cos(hh) * s * 2.6; c.h = hh + (s > 0 ? 0 : Math.PI); c.wall = true; c.role = 'wall'; c.y = driveAt(c.x, c.z); POL.cars.push(c); } } } }
   /* 先回り: 星が付いて約6秒後から、約22秒ごとに1回、横道で待ち伏せするパトカーを足す (待っている間・飛び出している間は次を出さない) */
   if (POL.icT === undefined || POL.star === 0) POL.icT = 6; POL.icT -= dt;
-  if (POL.star >= 1 && POL.icT <= 0 && !POL.cars.some(c => c.lurk || c.dash)) POL.icT = polIntercept() ? 22 : 3;
+  if (POL.star >= 1 && POL.seen && !POL.search && POL.icT <= 0 && !POL.cars.some(c => c.lurk || c.dash)) POL.icT = polIntercept() ? 22 : 3;
   polTeam(dt); polSurroundSlots();
   /* 動かす */
   for (let i = 0; i < POL.cars.length; i++) { const c = POL.cars[i]; polDrive(c, dt, i); }
   for (const c of POL.cars) polCollide(c);
+  { const BB = bodyBox(), bx = S.x + BB.fx * BB.zc, bz = S.z + BB.fz * BB.zc; let ob = 0, op = 0;   /* 残った重なり (m) を数える (テスト用 POL.ovB / ovP、いちばん深い値) */
+    for (const c of POL.cars) { const cx = c.x + Math.sin(c.h) * c.zc, cz = c.z + Math.cos(c.h) * c.zc; if (Math.abs(cx - bx) < 14 && Math.abs(cz - bz) < 14) { const q = polPen(bx, bz, BB.th, BB.hl, BB.hw, cx, cz, c.h, c.hl, c.hw); if (q) ob = Math.max(ob, q.pen); }
+      for (const o of POL.cars) { if (o === c || Math.abs(o.x - c.x) > 10 || Math.abs(o.z - c.z) > 10) continue; const q = polPen(cx, cz, c.h, c.hl, c.hw, o.x + Math.sin(o.h) * o.zc, o.z + Math.cos(o.h) * o.zc, o.h, o.hl, o.hw); if (q) op = Math.max(op, q.pen); } }
+    POL.ovB = Math.max(POL.ovB || 0, ob); POL.ovP = Math.max(POL.ovP || 0, op); }
   for (const c of POL.cars.slice()) { const d = Math.hypot(c.x - S.x, c.z - S.z); c.farT = d > 170 && Math.abs(c.v) < 1.5 && !c.wall && !c.lurk ? (c.farT || 0) + dt : 0;   /* 遠くで動けなくなった車は消して近くに出し直す */
     if ((c.leave && d > 220) || d > 520 || c.dead && d > 90 || c.farT > 6) polRemove(c); else polVisual(c, dt); }
   polYield(dt);
@@ -27379,7 +27480,7 @@ function policeUpdate(dt) {
   POL.voiceT -= dt; if (POL.voiceT <= 0 && POL.star > 0) { let bc = null, bd = 60; for (const c of POL.cars) { if (c.leave || !c.siren) continue; const d = Math.hypot(c.x - S.x, c.z - S.z); if (d < bd) { bd = d; bc = c; } }
     if (bc) { POL.voiceT = 5.5 + Math.random() * 3.5; const k = (bc.spoke++ % 3); polSpeak(bc, k === 0 ? (typeof VEH !== 'undefined' && VEH.on ? 'truck' : 'bus') : k === 1 ? 'stop' : 'side'); } else POL.voiceT = 1; }
   /* 確保: ほぼ止まっていて、パトカーに囲まれている */
-  let close = 0; for (const c of POL.cars) if (!c.leave && !c.dead && Math.hypot(c.x - S.x, c.z - S.z) < 11) close++;
+  const cr = onCarriageway(S.x, S.z, 0.5) ? 11 : 26; let close = 0; for (const c of POL.cars) if (!c.leave && !c.dead && Math.hypot(c.x - S.x, c.z - S.z) < cr) close++;   /* 歩道・空き地に止まった: パトカーは車道から近くまで (降りて行く距離) */
   if (POL.star > 0 && Math.abs(S.v) < 1.6 && close >= Math.min(2, POL.MAXC[POL.star])) POL.bustT += dt; else POL.bustT = Math.max(0, POL.bustT - dt * 2);
   if (POL.bustT > 2.5) { POL.busted = 3.2; POL.bustT = 0; POL.ev.bust = (POL.ev.bust || 0) + 1; polMsg('確保', 3, true); }
   polSirens(dt); polLights(); polHud();
@@ -27467,7 +27568,7 @@ const UIX_CSS = `
 /* スマホ横・低い画面: 小さく詰める */
 @media (max-height:520px) and (orientation:landscape){
   #menu .topbar{top:calc(10px + env(safe-area-inset-top,0px));left:calc(var(--safe-l) + 14px)} #menu .brand{font-size:34px} #menu .brand::after{font-size:10px;margin:4px 0 0 14px;letter-spacing:.3em}
-  #uixTitleLine{top:calc(52px + env(safe-area-inset-top,0px))}
+  #uixTitleLine{top:calc(66px + env(safe-area-inset-top,0px))}   /* 52px だと MATSUYAMA CITY RUN の字の上を線が通っていた */
   #menu .modes{top:calc(70px + env(safe-area-inset-top,0px));gap:5px;width:min(330px,42vw)} #menu .mode{min-height:38px;padding-left:20px} #menu .mode b{font-size:18px} #menu .mode::after{font-size:28px;right:32px}
   #uixDesc{font-size:13px;padding-bottom:6px;left:calc(var(--safe-l) + 24px);width:min(320px,40vw)}
   #menu .stagewrap{top:calc(8px + env(safe-area-inset-top,0px));width:min(300px,38vw);padding-top:30px} #menu .stagewrap::before{height:24px;font-size:14px;padding-left:28px}
@@ -28423,22 +28524,38 @@ function fltStripe(obj, Pr, y, h, z0, z1, color) {
 const fltLens = (col, em) => new THREE.MeshStandardMaterial({ color: col, emissive: em, emissiveIntensity: 0.1, roughness: 0.1, transparent: true, opacity: 0.93 });
 
 /* ---------- 救急車 ---------- */
+/* 日本の救急車 (高規格救急車) = ハイエースのハイルーフ型。toyoace の模型 (形はハイエース型のバン) を白く塗り、屋根の後ろを高くし、赤い帯・屋根の前の赤色灯、後ろの窓は白く曇らせる。文字・マークは入れない */
+const fltAmbModel = () => carModels.find(m => m.real && m.model === 'toyoace') || carModels.find(m => m.real && m.name === 'hiace');
+/* 窓を白く曇らせる: ガラスの面に横・後ろから光線を当て、当たった所に白い小さな板を貼る (ガラスは1つの部品なので、前の窓は残して後ろの方だけ) */
+function fltFrost(obj, zMax) {
+  obj.updateMatrixWorld(true); const glass = []; obj.traverse(o => { if (o.isMesh && o.visible) { const m = [].concat(o.material)[0]; if (/glass|window/i.test(m.name || '') || m.transparent) glass.push(o); } }); if (!glass.length) return;
+  const bb = new THREE.Box3(); for (const g of glass) bb.expandByObject(g); const rc = new THREE.Raycaster(), V = (x, y, z) => new THREE.Vector3(x, y, z), pts = [], st = 0.06;
+  for (const s of [1, -1]) for (let z = bb.min.z + st / 2; z < zMax; z += st) for (let y = bb.min.y + st / 2; y < bb.max.y; y += st) { rc.set(V(s * 4, y, z), V(-s, 0, 0)); const h = rc.intersectObjects(glass, false)[0]; if (h) pts.push([h.point.x + s * 0.012, y, z, s]); }
+  for (let x = bb.min.x + st / 2; x < bb.max.x; x += st) for (let y = bb.min.y + st / 2; y < bb.max.y; y += st) { rc.set(V(x, y, bb.min.z - 3), V(0, 0, 1)); const h = rc.intersectObjects(glass, false)[0]; if (h && h.point.z < zMax) pts.push([x, y, h.point.z - 0.012, 0]); }
+  if (!pts.length) return; const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(st + 0.004, st + 0.004), new THREE.MeshStandardMaterial({ color: 0xd8dad8, roughness: 0.85, side: THREE.DoubleSide }), pts.length), M = new THREE.Object3D();
+  pts.forEach(([x, y, z, s], i) => { M.position.set(x, y, z); M.rotation.set(0, s ? s * Math.PI / 2 : Math.PI, 0); M.updateMatrix(); im.setMatrixAt(i, M.matrix); }); im.userData.noBB = true; im.name = 'frost'; obj.add(im);
+}
 function fltAmbulance() {
-  const mdl = carModels.find(m => m.real && m.model === 'coaster') || carModels.find(m => m.real && m.name === 'hiace'); if (!mdl) return null;   /* コースターの救急車 (大型の救急車) */
+  const mdl = fltAmbModel(); if (!mdl) return null;
   const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(Object.assign({}, mdl, { colors: null }), obj, 0xf4f4f1, lampMats);
-  obj.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.userData.paint) { m.color.setRGB(0.93, 0.93, 0.92); m.metalness = 0; m.roughness = 0.38; } });   /* 救急車は汚れのない白 */
-  const P = fltProbe(obj), { y0, H, L, zF, zR } = P;
+  const white = new THREE.MeshStandardMaterial({ color: 0xedeeec, roughness: 0.38 });
+  obj.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.userData.paint || /^body$/i.test(m.name || '')) { m.color.setRGB(0.95, 0.95, 0.94); m.metalness = 0; m.roughness = 0.38; } });   /* 救急車は汚れのない白 (模型の色に掛けるので、真っ白にはならない) */
+  const P = fltProbe(obj), { y0, H, L, zF, zR } = P, W = P.bb.max.x - P.bb.min.x;
   /* 屋根の高さと、屋根の前の端 */
   let roofY = y0 + H * 0.95, roofF = zF - L * 0.3; for (let z = zF - 0.2; z > zR + L * 0.4; z -= 0.05) { const h = P.cast(0, y0 + H + 1, z, 0, -1, 0); if (h && h.point.y > y0 + H * 0.9) { roofY = h.point.y; roofF = z; break; } }
+  fltFrost(obj, roofF - 0.75);   /* 運転席の窓より後ろを曇らせる */
+  /* ハイルーフ: 屋根の後ろの方に白い箱を載せて高くする (前は赤色灯の台) */
+  const hiH = 0.3, hz0 = zR + 0.06, hz1 = roofF - 0.5, hi = new THREE.Mesh(new RoundedBoxGeometry(W * 0.92, hiH + 0.06, hz1 - hz0, 3, 0.07), white); hi.position.set(0, roofY - 0.06 + (hiH + 0.06) / 2, (hz0 + hz1) / 2); hi.castShadow = true; obj.add(hi);
+  const topY = roofY + hiH - 0.02;
   /* 横の赤い帯 (太い帯と、その下の細い帯) */
-  fltStripe(obj, P, y0 + H * 0.5, 0.14, zR + 0.15, zF - L * 0.22, 0xc8141c); fltStripe(obj, P, y0 + H * 0.5 - 0.13, 0.04, zR + 0.15, zF - L * 0.22, 0xc8141c);
-  const lens = [fltLens(0x9a0804, 0xff0000), fltLens(0x9a0804, 0xff0000)], white = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.4 });
+  fltStripe(obj, P, y0 + H * 0.5, 0.14, zR + 0.15, zF - L * 0.18, 0xc8141c); fltStripe(obj, P, y0 + H * 0.5 - 0.13, 0.04, zR + 0.15, zF - L * 0.18, 0xc8141c);
+  const lens = [fltLens(0x9a0804, 0xff0000), fltLens(0x9a0804, 0xff0000)];
   /* 屋根の前: 横長の赤い灯のバー (左右で交互に光る) */
   const bar = new THREE.Group(); bar.position.set(0, roofY - 0.01, roofF - 0.22); obj.add(bar);
   { const base = new THREE.Mesh(new RoundedBoxGeometry(1.3, 0.06, 0.32, 2, 0.02), white); base.position.y = 0.03; bar.add(base);
     for (const s of [-1, 1]) { const g = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.11, 0.26, 3, 0.05), lens[s < 0 ? 0 : 1]); g.position.set(s * 0.32, 0.11, 0); bar.add(g); } }
-  /* 屋根の後ろの角に小さい赤い灯・前の左右の角に赤い灯 */
-  for (const [s, z, i] of [[-1, zR + 0.25, 1], [1, zR + 0.25, 0]]) { const hh = P.cast(s * 0.72, y0 + H + 1, z, 0, -1, 0); const d = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2), lens[i]); d.position.set(s * 0.72, hh ? hh.point.y : roofY, z); d.scale.y = 1.2; obj.add(d); }
+  /* ハイルーフの後ろの角に小さい赤い灯 */
+  for (const [s, i] of [[-1, 1], [1, 0]]) { const d = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2), lens[i]); d.position.set(s * W * 0.36, topY, hz0 + 0.2); d.scale.y = 1.2; obj.add(d); }
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: 0xff1008, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 })); glow.scale.set(2.6, 1.1, 1); glow.position.y = 0.13; bar.add(glow);
   obj.traverse(o => { if (o.isMesh) o.castShadow = true; }); carContactShadow(obj); obj.add(carBeam()); scene.add(obj);
   const c = { obj, lampMats, x: 0, z: 0, h: 0, rx: 0, rz: 0, rh: 0, hl: mdl.hl, heavy: false, kind: 'hiace', model: 'ambulance', fleet: 'amb', lens, glow, emg: false, emgT: 20 + Math.random() * 40, ph: Math.random() * 6 };
@@ -28450,7 +28567,7 @@ function fltAmbulance() {
    升目の「carB_種類」の置き場所を写して、箱の車体・屋根・ガラス・タイヤは出さない。スマホは種類ごとに1車種だけ */
 function fltHouseCars() {
   if (FLEET.hcars || typeof HS === 'undefined' || !HS.T || typeof hsSync !== 'function' || !carModels.some(m => m.real)) return;
-  const pools = { kei: ['acty_van'], compact: ['q_compact', 'camry', 'q_sedan'], minivan: ['q_van', 'q_suv'] }, use = {};
+  const pools = { kei: ['carry'], compact: ['camry'], minivan: ['camry'] }, use = {};
   for (const t in pools) { const L = pools[t].map(n => carModels.find(m => m.real && m.model === n)).filter(Boolean).slice(0, _fltMob ? 1 : 3); if (!L.length) return; use[t] = L; }
   FLEET.hcars = {}; const inv = new THREE.Matrix4();
   for (const t in use) FLEET.hcars[t] = use[t].map((mdl, mi) => { const proto = mdl.obj.clone(true); dressRealCar({ ...mdl, colors: [0xffffff] }, proto, 0xffffff, []); proto.updateMatrixWorld(true); inv.copy(proto.matrixWorld).invert(); const keys = [];
@@ -28597,19 +28714,20 @@ function fltVehPolice(kind) {
   if (typeof POL === 'undefined') return null; if (!POL.proto && POL.mdlDone && carModels.some(m => m.real)) { try { POL.proto = polBuildProto(); } catch (e) {} } polProtos(); let P = POL.protos && POL.protos[kind];
   if (!P && !POL.mdlDone && carModels.some(m => m.real)) { const tr = POL.protoTried, pi = POL.paintInfo; try { P = polBuildProto(kind); } catch (e) {} POL.protoTried = tr; POL.paintInfo = pi; }   /* クラウンの模型がまだ読めていない (メニューですぐ選んだ): 一般車のセダンで作る (覚えておかない) */
   if (!P) return null; const obj = P.obj.clone(true), lens = [], glows = [];
+  /* 自分で運転する時: 路面の赤い明るみの板 (9x11m) と光のにじみは車の大きさに入れない (入れると影だけの箱・下まわりのふさぎが 11x9m になり、車のまわりに大きな黒い四角が出ていた)。
+     運転席に座っている警官は外す (運転するのは自分。運転席の視点がその頭の中になり、画面いっぱいに頭が写っていた)。助手席の警官は残す */
+  obj.traverse(o => { if (o.name === 'polPool' || o.name === 'polGlow') o.userData.noBB = true; });
+  for (const o of obj.children.slice()) if (o.isGroup && o.userData.noBB && Math.abs(o.position.x + 0.36) < 0.02 && o.children.length >= 6) o.removeFromParent();
   obj.traverse(o => { if (o.isMesh && o.material && o.material.userData && o.material.userData.polLens) { const i = o.material.userData.polLens < 0 ? 0 : 1; if (!lens[i]) lens[i] = o.material.clone(); o.material = lens[i]; }
     if (o.name === 'polGlow' || o.name === 'polPool') { o.material = o.material.clone(); glows.push(o); } });
   scene.add(obj); return { obj, mdl: P.mdl, lens, glows };
 }
-function fltVehAmb() { const c = fltAmbulance(); if (!c) return null; const b = c.obj.getObjectByName('beam'); if (b) b.removeFromParent(); return { obj: c.obj, mdl: carModels.find(m => m.real && m.model === 'coaster') || carModels.find(m => m.real && m.name === 'hiace'), lens: c.lens, glows: [c.glow] }; }
+function fltVehAmb() { const c = fltAmbulance(); if (!c) return null; const b = c.obj.getObjectByName('beam'); if (b) b.removeFromParent(); return { obj: c.obj, mdl: fltAmbModel(), lens: c.lens, glows: [c.glow] }; }
 const _fltSt = (kmh, acc, len, hitV, hitT) => [['最高速', Math.min(1, kmh / 170), kmh + ' km/h'], ['発進', Math.min(1, acc / 3.3), acc.toFixed(1) + ' m/s²'], ['全長', len / 15, len + ' m'], ['当たりの強さ', hitV, hitT]];
 { const V = {
     police: [{ make: () => fltVehPolice('std'), vmax: 47.2, acc: 3.3, power: 2.7, latG: 7.8, hit: 1.0, engK: 1.9, eyeY: 1.12, eyeF: 2.45, camK: 0.62, siren: 'pol' }, { name: 'パトカー', tag: 'パトカー', sub: '白黒のセダン (屋根に赤色灯)', stats: _fltSt(170, 3.3, 4.9, 0.6, '強い'), note: 'J でサイレン' }],
     unmarked: [{ make: () => fltVehPolice('unm'), vmax: 47.2, acc: 3.3, power: 2.7, latG: 7.8, hit: 1.0, engK: 1.9, eyeY: 1.12, eyeF: 2.45, camK: 0.62, siren: 'pol' }, { name: '覆面パトカー', tag: '覆面', sub: '暗い色のセダン (屋根に磁石の赤色灯)', stats: _fltSt(170, 3.3, 4.9, 0.6, '強い'), note: 'J でサイレン' }],
-    minipato: [{ make: () => fltVehPolice('mini'), vmax: 41.7, acc: 2.9, power: 2.3, latG: 7.4, hit: 0.6, engK: 2.2, eyeY: 1.2, eyeF: 1.75, camK: 0.58, siren: 'pol', noMob: true }, { name: 'ミニパト', tag: 'ミニパト', sub: '小さい車のパトカー', stats: _fltSt(150, 2.9, 3.9, 0.35, '弱い'), note: 'J でサイレン' }],
     ambulance: [{ make: fltVehAmb, vmax: 41.7, acc: 2.4, power: 2.2, latG: 5.6, hit: 1.1, engK: 1.55, eyeY: 1.65, eyeF: 1.05, camK: 0.7, siren: 'amb' }, { name: '救急車', tag: '救急車', sub: 'ワンボックスの救急車 (赤い帯・赤色灯)', stats: _fltSt(150, 2.4, 4.7, 0.6, '普通'), note: 'J でサイレン' }],
-    rav4: [{ model: 'q_suv', color: 0x3c5a3c, vmax: 47.2, acc: 3.1, power: 2.6, latG: 7.0, hit: 1.0, engK: 1.9, eyeY: 1.35, eyeF: 2.1, camK: 0.64 }, { name: 'SUV', tag: 'SUV', sub: '街乗りの SUV', stats: _fltSt(170, 3.1, 4.6, 0.6, '普通'), note: '' }],
-    fit: [{ model: 'q_compact', color: 0x2f5a8a, vmax: 44.4, acc: 3.0, power: 2.3, latG: 7.4, hit: 0.6, engK: 2.2, eyeY: 1.15, eyeF: 1.75, camK: 0.58, noMob: true }, { name: 'コンパクトカー', tag: 'コンパクト', sub: '小さい5ドア', stats: _fltSt(160, 3.0, 3.9, 0.35, '弱い'), note: '' }],
   };
   for (const k in V) { if (V[k][0].noMob && _fltMob) continue; VEH_CARS[k] = V[k][0]; VEH_INFO[k] = V[k][1]; if (!VEH_ORDER.includes(k)) VEH_ORDER.push(k); }
   try { const k = localStorage.getItem('mcr_veh'); if (k && VEH_INFO[k]) VEH.kind = k; } catch (e) {}   /* app.js が先に読んだ時はまだこの車が無かった */
@@ -28719,7 +28837,25 @@ function luxeMake(model) {
   const mdl = LUXE.mdls[model]; if (!mdl) { if (!LUXE.loading) luxeLoad(); return null; }
   const P = Object.values(VEH_CARS).find(p => p.lux === model), color = P ? P.color : 0x17181a, obj = mdl.obj.clone(true);
   dressRealCar(Object.assign({}, mdl, { colors: [color] }), obj, color, []); if (typeof carContactShadow === 'function') carContactShadow(obj);
+  try { luxeRig(obj, mdl.name); } catch (e) { console.warn('luxe rig', e); }
   return { obj, mdl };
+}
+/* ランプ: ゲームの carLightRig (尾灯・ブレーキ・ウインカー・前照灯) を先に作り、後退灯 (材質 revlamp: build_cars.mjs の revMat) の後ろ向きの面を写した白く光る形を rev に足す。
+   carLightRig は真ん中寄り (ナンバーの横) の面や、名前がランプでない白い面を後退灯にしないので、センチュリー風・ロイヤルサルーン風・アルファード風では後退灯が無かった */
+function luxeRig(obj, kind) {
+  obj.position.set(0, 0, 0); obj.rotation.set(0, 0, 0); obj.updateMatrixWorld(true);
+  const R = carLightRig({ obj, kind }); if (!R) return; obj.userData.rig = R;
+  const bb = new THREE.Box3(), tmp = new THREE.Box3(); obj.traverse(q => { if (q.isMesh && !q.userData.rig && q.name !== 'csh' && q.geometry) { q.geometry.computeBoundingBox(); tmp.copy(q.geometry.boundingBox).applyMatrix4(q.matrixWorld); bb.union(tmp); } });
+  const L = bb.max.z - bb.min.z, pos = [], a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), ms = [];
+  obj.traverse(q => { if (q.isMesh && !q.userData.rig && q.geometry) ms.push(q); });
+  for (const q of ms) { const mats = [].concat(q.material), G = q.geometry, P = G.attributes.position, I = G.index, groups = G.groups.length ? G.groups : [{ start: 0, count: I ? I.count : P.count, materialIndex: 0 }];
+    for (const gr of groups) { const m = mats[gr.materialIndex] || mats[0]; if (!m || m.name !== 'revlamp') continue;
+      for (let k = gr.start; k + 2 < gr.start + gr.count; k += 3) { const ix = [0, 1, 2].map(j => I ? I.getX(k + j) : k + j); a.fromBufferAttribute(P, ix[0]).applyMatrix4(q.matrixWorld); b.fromBufferAttribute(P, ix[1]).applyMatrix4(q.matrixWorld); c.fromBufferAttribute(P, ix[2]).applyMatrix4(q.matrixWorld);
+        n.crossVectors(e1.subVectors(b, a), e2.subVectors(c, a)); if (n.length() < 1e-9) continue; n.normalize(); if (n.z > -0.3 || (a.z + b.z + c.z) / 3 > bb.min.z + L * 0.12) continue;   /* 後ろの端で後ろを向いた面だけ */
+        for (const v of [a, b, c]) pos.push(v.x + n.x * 0.004, v.y + n.y * 0.004, v.z + n.z * 0.004); } } }
+  if (!pos.length) return; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }); m.visible = false;
+  const q = new THREE.Mesh(g, m); q.userData.rig = 1; q.castShadow = false; obj.add(q); R.rev.ms.push(m);
 }
 { const V = {
     century: [{ lux: 'century', make: () => luxeMake('century'), color: 0x111214, vmax: 50, acc: 2.6, power: 2.4, latG: 6.4, hit: 1.2, engK: 1.5, eyeY: 1.12, eyeF: 2.55, camK: 0.62, susp: 'lux' }, { name: '高級セダン', tag: 'ショーファー', sub: '黒い大きなセダン (センチュリー風)', stats: _fltSt(180, 2.6, 5.3, 0.7, '強い'), note: '' }],
@@ -28854,6 +28990,8 @@ const CC_KIND = {
   keitruck: { rake: 0.2, hood: 0, eyeF: 0.8, dd: 0.39, df: 0.55, wd: 0.36, wr: 0.18, wdrop: 0.4, tilt: 0.62, spokes: 2, meter: 'single', shift: 'floor', console: false, dash: 0x2a2b2d, upper: 0x323336, trim: 0x2a2b2d, door: 0x2e2f32, seat: 0x2f3034, body: 0xe9e9e4, screen: null, vmax: 140, roof: 0.32, floor: 1.0, back: 0.5, side: 0.12 },
   truck: { rake: 0.12, hood: 0, deco: true, dd: 0.49, df: 0.78, wd: 0.42, wr: 0.235, wdrop: 0.5, tilt: 0.8, spokes: 4, meter: 'analog', shift: 'floor', console: false, dash: 0x2a1d17, upper: 0x2a1d17, trim: 'wood', door: 'quilt', seat: 'kinkazan', body: 0xd8d8d4, screen: 'mid', vmax: 140, roof: 0.42, floor: 1.3, back: 0.95, side: 0.2 },
 };
+/* fleet.js で足した車 (パトカー・覆面・ミニパト・SUV・コンパクト・救急車) は近い車の内装を使う (無いと運転席の視点で内装が出ず、パトカーは車体の中の空洞とタイヤ、救急車は灰色の壁が写っていた) */
+for (const [k, b] of [['police', 'sedan'], ['unmarked', 'sedan'], ['minipato', 'sedan'], ['rav4', 'sedan'], ['fit', 'sedan'], ['ambulance', 'hiace']]) if (!CC_KIND[k]) CC_KIND[k] = CC_KIND[b];
 function ccActive() { return VEH.on && camMode === 2 && CC_KIND[VEH.kind] && VEH.c && state !== 'menu'; }
 { const f = vehCabCam; vehCabCam = function (dt) { f.apply(this, arguments); try { ccCam(dt); } catch (e) { console.warn('ccCam', e); CC.err = String(e); } }; }
 { const f = renderFrame; renderFrame = function () { try { ccPre(); } catch (e) { CC.err = String(e); } return f.apply(this, arguments); }; }
