@@ -473,7 +473,28 @@ async function loadTex1(url, expect) {
 
 // ---------------- renderer ----------------
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOB, powerPreference: 'high-performance', logarithmicDepthBuffer: true });
+/* 深さ: 逆向きの深さ (reversed-Z: 近い所を 1、遠い所を 0 にして、浮動小数の深さで遠くまで細かく分ける)。前の対数の深さ (logarithmicDepthBuffer) は
+   画素ごとに深さを書き換えるので GPU の「隠れて見えない所を先に省く」が効かず、描くのが倍ほど重かった。見た目は同じ (遠くのちらつきも出ない)。
+   EXT_clip_control が無い・スマホ・?norz では前の対数の深さのまま。three.js r169 と同じやり方を r160 に入れる (GL の呼び出しを包む): 深さの比べ方を逆に・消す値を 0 に・
+   投影行列の z を 0..1 の逆向きに・空 (z = w で一番奥に置く) をほぼ 0 に (ちょうど 0 だと切り落とされて空が黒くなった)。影の地図は前の向きのまま描く (影の比べ方を変えないため) */
+const RZ = (() => { if (MOB || /[?&]norz\b/.test(location.search)) return null; try { const c = document.createElement('canvas').getContext('webgl2'), ok = !!(c && c.getExtension('EXT_clip_control')), lc = c && c.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); return ok ? { on: false } : null; } catch (e) { return null; } })();
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOB, powerPreference: 'high-performance', logarithmicDepthBuffer: !RZ });
+if (RZ) { const gl = renderer.getContext(), ext = gl.getExtension('EXT_clip_control'), F = { [gl.LESS]: gl.GREATER, [gl.LEQUAL]: gl.GEQUAL, [gl.GREATER]: gl.LESS, [gl.GEQUAL]: gl.LEQUAL };
+  const oDF = gl.depthFunc.bind(gl), oCD = gl.clearDepth.bind(gl), oPO = gl.polygonOffset.bind(gl), oUL = gl.getUniformLocation.bind(gl), oUM = gl.uniformMatrix4fv.bind(gl), oSS = gl.shaderSource.bind(gl), M = new Float32Array(16);
+  let lf = gl.LESS, lc = 1;
+  gl.depthFunc = f => { lf = f; oDF(RZ.on ? (F[f] || f) : f); };
+  gl.clearDepth = d => { lc = d; oCD(RZ.on ? 1 - d : d); };
+  gl.polygonOffset = () => oPO(0, 0);   /* 前の対数の深さでは画素ごとに深さを書くので polygonOffset は効いていなかった。同じ見た目のため効かないままにする */
+  gl.getUniformLocation = (p, n) => { const l = oUL(p, n); if (l && n === 'projectionMatrix') l.rzP = true; return l; };
+  gl.uniformMatrix4fv = (l, t, v, ...r) => { if (RZ.on && l && l.rzP && v.length === 16) { M.set(v); for (let c = 0; c < 4; c++) M[c * 4 + 2] = 0.5 * v[c * 4 + 3] - 0.5 * v[c * 4 + 2]; v = M; } return oUM(l, t, v, ...r); };
+  gl.shaderSource = (s, src) => oSS(s, gl.getShaderParameter(s, gl.SHADER_TYPE) !== gl.VERTEX_SHADER ? src : src.replace(/gl_Position\.z\s*=\s*gl_Position\.w\s*;/g, 'gl_Position.z = 1e-7 * gl_Position.w;').replace(/}\s*$/, '\tif (gl_Position.z == 0.0) gl_Position.z = 1e-7 * gl_Position.w;\n}\n'));   /* z がちょうど 0 (画面いっぱいの板: 環境光の地図を作る所など) も切り落とされるので少し手前に */
+  RZ.set = on => { if (RZ.on === on) return; RZ.on = on; ext.clipControlEXT(ext.LOWER_LEFT_EXT, on ? ext.ZERO_TO_ONE_EXT : ext.NEGATIVE_ONE_TO_ONE_EXT); oDF(on ? (F[lf] || lf) : lf); oCD(on ? 1 - lc : lc); };
+  RZ.set(true);
+  { const sm = renderer.shadowMap, r0 = sm.render; sm.render = function () { const was = RZ.on; RZ.set(false); try { return r0.apply(this, arguments); } finally { RZ.set(was); } }; }
+  for (const k of ['fromScene', 'fromEquirectangular', 'fromCubemap', 'compileCubemapShader', 'compileEquirectangularShader']) { const P = THREE.PMREMGenerator.prototype, f = P[k]; if (f) P[k] = function () { const was = RZ.on; RZ.set(false); try { return f.apply(this, arguments); } finally { RZ.set(was); } }; } }   /* 空の環境光の地図 (PMREM) も前の向きで作る (逆向きのままだと真っ黒になり、メニューのバスが暗かった) */
+/* 深さの画像の値を距離 (m) に直す (AO・camfx・アニメ風の後処理が読む)。uLogF に rzLogF() を入れる */
+function rzLogF() { return RZ ? 1 / camera.near - 1 / camera.far : Math.log2(camera.far + 1); }
+function rzDistGL(x) { return RZ ? '(1.0 / ((' + x + ') * uLogF + ' + (1 / camera.far).toFixed(12) + '))' : '(exp2((' + x + ') * uLogF) - 1.0)'; }
 /* 画質 QUAL: 'high' = 後処理 (bloom・camfx) + 環境光の遮蔽 (AO) + 露出の自動調整・影 4096、'mid' = 後処理・影 4096、'low' = 後処理なし・影 2048・解像度を下げる。HQ = 後処理を使うか */
 /* 'auto' (既定) = 「低」から始めて、フレームレートを見て上げる・下げる (qualAuto)。
    解像度: ピクセル比の上限に加えて、描く画素の数にも上限 (QUAL_PIX) を付ける (大きい窓 × Retina で後処理が重くなりすぎる) */
@@ -8950,7 +8971,7 @@ function camfxUpdate() {
   /* 真夏の昼 */
   const hk = (P.heat ?? 0) * Math.min(1, k) * camfxHeat(), dp = CAMFX.depth;
   U.uHeat.value = 0; if (dp) dp.enabled = hk > 0 && !!dp.ok; if (hk <= 0) return;
-  const e = camera.projectionMatrix.elements; U.uP.value.set(e[0], e[5]); U.uUp.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse); U.uLogF.value = Math.log2(camera.far + 1);
+  const e = camera.projectionMatrix.elements; U.uP.value.set(e[0], e[5]); U.uUp.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse); U.uLogF.value = rzLogF();
   U.uCamH.value = camera.position.y - groundAt(camera.position.x, camera.position.z);
   const f = _cfxV.set(0, 0, -1).applyQuaternion(camera.quaternion); f.y = 0; if (f.lengthSq() < 1e-6) f.set(0, 0, -1); f.normalize().multiplyScalar(1e4).add(camera.position); f.y = camera.position.y;
   U.uHorY.value = f.project(camera).y * 0.5 + 0.5;
@@ -8965,9 +8986,9 @@ class CamfxDepthPass extends Pass {
     this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.q = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { tDepth: { value: null }, uLogF: { value: 1 } }, depthTest: false, depthWrite: false,
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: 'uniform sampler2D tDepth; uniform float uLogF; varying vec2 vUv; void main(){ gl_FragColor = vec4(exp2(texture2D(tDepth, vUv).x * uLogF) - 1.0, 0.0, 0.0, 1.0); }' })); }
+      fragmentShader: 'uniform sampler2D tDepth; uniform float uLogF; varying vec2 vUv; void main(){ gl_FragColor = vec4(' + rzDistGL('texture2D(tDepth, vUv).x') + ', 0.0, 0.0, 1.0); }' })); }
   setSize(w, h) { this.rt.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1)); }
-  render(r, w, readBuffer) { const dt = readBuffer.depthTexture; this.ok = !!dt; if (!dt) return; const U = this.q.material.uniforms; U.tDepth.value = dt; U.uLogF.value = Math.log2(camera.far + 1);
+  render(r, w, readBuffer) { const dt = readBuffer.depthTexture; this.ok = !!dt; if (!dt) return; const U = this.q.material.uniforms; U.tDepth.value = dt; U.uLogF.value = rzLogF();
     r.setRenderTarget(this.rt); this.q.render(r); }
 }
 /* 真夏の昼らしさ 0〜1: 昼 1・朝 0.35、ほかの時間帯は 0。雨・曇りでは消す (weather.js の WX) */
@@ -8982,7 +9003,7 @@ window.__camfx = { set: camfxSet, CAMFX, CAMFX_P };
 class AOPass extends Pass {
   constructor() {
     super();
-    const logF = 'float wAt(vec2 uv){ return exp2(texture2D(tDepth, uv).x * uLogF) - 1.0; }\n';
+    const logF = 'float wAt(vec2 uv){ return ' + rzDistGL('texture2D(tDepth, uv).x') + '; }\n';
     this.aoRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     this.aoMat = new THREE.ShaderMaterial({ uniforms: { tDepth: { value: null }, uLogF: { value: 1 }, uP: { value: new THREE.Vector2(1, 1) }, uRes: { value: new THREE.Vector2(1, 1) }, uR: { value: 3 }, uK: { value: 4 }, uUp: { value: new THREE.Vector3(0, 1, 0) } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
@@ -9021,7 +9042,7 @@ void main(){ vec4 c = texture2D(tDiffuse, vUv);
   }
   setSize(w, h) { this.aoRT.setSize(Math.max(1, w >> 1), Math.max(1, h >> 1)); this.mixMat.uniforms.uRes.value.set(w, h); this.aoMat.uniforms.uRes.value.set(Math.max(1, w >> 1), Math.max(1, h >> 1)); }
   render(r, writeBuffer, readBuffer) {
-    const logF = Math.log2(camera.far + 1), dt = readBuffer.depthTexture;
+    const logF = rzLogF(), dt = readBuffer.depthTexture;
     if (this.ao && dt) { const U = this.aoMat.uniforms; U.tDepth.value = dt; U.uLogF.value = logF; U.uP.value.set(camera.projectionMatrix.elements[0], camera.projectionMatrix.elements[5]); U.uUp.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
       this.q.material = this.aoMat; r.setRenderTarget(this.aoRT); this.q.render(r); }
     const M = this.mixMat.uniforms; M.tDiffuse.value = readBuffer.texture; M.tAO.value = this.aoRT.texture; M.tDepth.value = dt; M.uLogF.value = logF; M.uOn.value = this.ao && dt ? 1 : 0;
@@ -9050,11 +9071,12 @@ function qualAuto(now) {
   else QA.good = 0;
 }
 window.__quality = { set: applyQuality, get: () => QUAL, auto: () => QAUTO, ao: () => aoPass };   /* テスト用: ao().mixMat.uniforms.uDbg.value = 1 で AO だけを出す */
-let composer = null, bloom = null;
+let composer = null, bloom = null, composerLo = null;
 function setupComposer() {
   try {
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     rt.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);   /* AO が深さを読む */
+    if (RZ) { const r2 = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }); r2.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType); composerLo = new EffectComposer(renderer, r2); composerLo.addPass(new RenderPass(scene, camera)); composerLo.addPass(new OutputPass()); }   /* 画質「低」も浮動小数の深さに描く (画面に直接だと深さが 24bit の整数で、逆向きの深さでも遠くがちらつく) */
     composer = new EffectComposer(renderer, rt);
     composer.addPass(new RenderPass(scene, camera));
     try { CAMFX.depth = new CamfxDepthPass(); CAMFX.depth.ok = true; CAMFX.depth.enabled = false; composer.addPass(CAMFX.depth); } catch (e) { console.warn('camfx depth', e); CAMFX.depth = null; }
@@ -9159,7 +9181,7 @@ function renderFrame() { fzPaintStep(state === 'menu' || state === 'pause' ? 24 
   qualAuto(performance.now()); if (MOB) mobSweep(performance.now());
   liveEnvStep();
   _shN++; renderer.shadowMap.autoUpdate = QUAL === 'high' || _shN % (QUAL === 'mid' ? 2 : 3) === 0;
-  if (composer && HQ) { camfxUpdate(); composer.render(); } else renderer.render(scene, camera); }
+  if (composer && HQ) { camfxUpdate(); composer.render(); } else if (composerLo) composerLo.render(); else renderer.render(scene, camera); }
 /* 遠くの小物は描かない: scene の直下にある半径25m未満の物 (信号・標識・柵・止めてある車・一般車・電停など) を、
    カメラから FAR_CULL m より遠いときは layer 1 に移す。影の描画も layer を見るので影の分も一緒に省ける。
    visible は他の処理が使っているので触らない。当たり判定 (colliders)・InstancedMesh・自分のバスは対象外。新しく足された物は2秒ごとに拾う。 */
@@ -12808,7 +12830,7 @@ addEventListener('wheel', e => { if (state === 'omake') GAISEN.dist = THREE.Math
 { let pd = 0; addEventListener('touchmove', e => { if (state !== 'omake' || e.touches.length !== 2) return; const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); if (pd) GAISEN.dist = THREE.MathUtils.clamp(GAISEN.dist * pd / d, 4, 160); pd = d; }, { passive: true }); addEventListener('touchend', () => { pd = 0; }); }
 
 // ---------------- loop ----------------
-function resize() { const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setPixelRatio(qualPR()); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); if (composer) { composer.setPixelRatio(renderer.getPixelRatio() * camfxRes()); composer.setSize(w, h); } }
+function resize() { const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setPixelRatio(qualPR()); renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); if (composer) { composer.setPixelRatio(renderer.getPixelRatio() * camfxRes()); composer.setSize(w, h); } if (composerLo) { composerLo.setPixelRatio(renderer.getPixelRatio()); composerLo.setSize(w, h); } }
 addEventListener('resize', resize); resize();
 let last = performance.now(), hudT = 0, recT = 0, frames = 0, fpsT = 0, menuT = 0;
 const _shFwd = new THREE.Vector3();
@@ -15273,7 +15295,7 @@ function waterFrame() {
   const t0 = performance.now();
   if (WATER.scanT < 0 || now - WATER.scanT > 8) { WATER.scanT = now; waterReflScan(); }
   const sc = { high: 0.5, mid: 0.4, low: 0.3 }[QUAL] || 0.3, db = renderer.getDrawingBufferSize(WATER.v2), w = Math.max(64, Math.round(db.x * sc)), h = Math.max(64, Math.round(db.y * sc));
-  if (!WATER.rt) { WATER.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType }); WATER.rt.texture.generateMipmaps = false; U.tWRefl.value = WATER.rt.texture;
+  if (!WATER.rt) { WATER.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType }); WATER.rt.texture.generateMipmaps = false; if (RZ) WATER.rt.depthTexture = new THREE.DepthTexture(w, h, THREE.FloatType);   /* 逆向きの深さは浮動小数の深さで (映る遠くの街がちらつかない) */ U.tWRefl.value = WATER.rt.texture;
     WATER.cam = new THREE.PerspectiveCamera(); WATER.cam.layers.set(WATER.LAYER); }
   else if (WATER.rt.width !== w || WATER.rt.height !== h) WATER.rt.setSize(w, h);
   /* 鏡のカメラ (three の Reflector と同じ作り方。近い面を水面に合わせて、水の下の物を描かない) */
@@ -18263,11 +18285,11 @@ const AN_PAINT = { kr: 4.0, sat: 1.15, satG: 0.5, satB: 0.75, sh: 0.55, shT: [0.
 class AnimeTapPass extends Pass {
   constructor() { super(); this.needsSwap = false; this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.m = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { tD: { value: null }, uLogF: { value: 1 } }, vertexShader: AN_QV,
-      fragmentShader: 'uniform sampler2D tD; uniform float uLogF; varying vec2 vUv; void main(){ float d = texture2D(tD, vUv).x; gl_FragColor = vec4(d >= 0.999999 ? 30000.0 : exp2(d * uLogF) - 1.0, 0.0, 0.0, 1.0); }' });
+      fragmentShader: 'uniform sampler2D tD; uniform float uLogF; varying vec2 vUv; void main(){ float d = texture2D(tD, vUv).x; gl_FragColor = vec4(' + (RZ ? rzDistGL('d') : 'd >= 0.999999 ? 30000.0 : exp2(d * uLogF) - 1.0') + ', 0.0, 0.0, 1.0); }' });
     this.q = new FullScreenQuad(this.m); }
   setSize(w, h) { this.rt.setSize(w, h); }
   render(r, w, readBuffer) { const dt = readBuffer.depthTexture; if (!dt) { ANIME.depth = null; return; }
-    this.m.uniforms.tD.value = dt; this.m.uniforms.uLogF.value = Math.log2(camera.far + 1); r.setRenderTarget(this.rt); this.q.render(r); ANIME.depth = this.rt.texture; } }
+    this.m.uniforms.tD.value = dt; this.m.uniforms.uLogF.value = rzLogF(); r.setRenderTarget(this.rt); this.q.render(r); ANIME.depth = this.rt.texture; } }
 class AnimeRayPass extends Pass {
   constructor() { super();
     this.m = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, uSun: { value: new THREE.Vector2() }, uK: { value: 0 }, uDens: { value: 0.85 }, uDecay: { value: 0.965 }, uC: { value: new THREE.Vector3(1, 1, 1) }, uAsp: { value: 1.7 } },
@@ -18339,7 +18361,7 @@ void main(){
   gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0); }` });
     this.q = new FullScreenQuad(this.m); }
   render(r, writeBuffer, readBuffer) { const U = this.m.uniforms, P = AN_PAINT, sc = Math.max(1, readBuffer.height / 720);
-    U.tDiffuse.value = readBuffer.texture; U.tDepth.value = ANIME.depth; U.uPx.value.set(1 / readBuffer.width, 1 / readBuffer.height); U.uR.value = Math.min(6, P.kr * sc * (1 - 0.6 * (typeof WX !== 'undefined' ? WX.rain : 0)));   /* 雨のときは筋が消えないように弱く */ U.uSc.value = sc; U.uLogF.value = Math.log2(camera.far + 1);
+    U.tDiffuse.value = readBuffer.texture; U.tDepth.value = ANIME.depth; U.uPx.value.set(1 / readBuffer.width, 1 / readBuffer.height); U.uR.value = Math.min(6, P.kr * sc * (1 - 0.6 * (typeof WX !== 'undefined' ? WX.rain : 0)));   /* 雨のときは筋が消えないように弱く */ U.uSc.value = sc; U.uLogF.value = rzLogF();
     U.uSat.value = P.sat; U.uSatG.value = P.satG; U.uSatB.value = P.satB; U.uSh.value = P.sh; U.uShT.value.fromArray(P.shT); U.uShL.value.fromArray(P.shL); U.uHiT.value.fromArray(P.hiT);
     U.uPost.value = P.post; U.uLine.value = ANIME.depth ? P.line : 0; U.uPaper.value = P.paper; U.uVig.value = P.vig; U.uNight.value = NIGHT;
     r.setRenderTarget(this.renderToScreen ? null : writeBuffer); this.q.render(r); }
@@ -21075,9 +21097,14 @@ function wcProp(p, n, u, gy, kind) {
 
 /* ---- 穴: 中身を1つの Mesh に (頂点色)。シェーダーで「カメラから見て穴の中」だけ描く ---- */
 const WC_HOLE_VS = ['varying vec3 vWP;', '#include <project_vertex>\nvWP = (modelMatrix * vec4(transformed, 1.0)).xyz;'];
-const WC_HOLE_FS = `uniform vec3 hO; uniform vec3 hN; uniform vec3 hU; uniform float hR[16]; varying vec3 vWP;
+const WC_HOLE_FS = `uniform mat4 projectionMatrix;
+#define wcPM projectionMatrix
+uniform vec3 hO; uniform vec3 hN; uniform vec3 hU; uniform float hR[16]; varying vec3 vWP;
 float wcRad(float a) { float f = (a / 6.2831853 + 0.5) * 16.0; int i0 = int(floor(f)); float t = f - float(i0); i0 = i0 - 16 * (i0 / 16); int i1 = i0 + 1; if (i1 > 15) i1 = 0; float r0 = 0.0, r1 = 0.0; for (int k = 0; k < 16; k++) { if (k == i0) r0 = hR[k]; if (k == i1) r1 = hR[k]; } return mix(r0, r1, t); }`;
 const WC_HOLE_FS2 = `#include <logdepthbuf_fragment>
+#ifndef USE_LOGDEPTHBUF
+gl_FragDepth = gl_FragCoord.z;
+#endif
 float wcIn = dot(vWP - hO, hN); float wcDark = 1.0;
 if (wcIn < 0.004) {
   vec3 rd = normalize(vWP - cameraPosition); float dn = dot(rd, hN); if (dn > -0.02) discard;
@@ -21087,6 +21114,8 @@ if (wcIn < 0.004) {
   float w = max(0.05, wq - 0.06 + 0.05 * clamp(pq / 4.0, 0.0, 1.0));
   #if defined( USE_LOGDEPTHBUF )
   gl_FragDepth = log2(1.0 + w) * logDepthBufFC * 0.5;
+  #else
+  gl_FragDepth = (wcPM[2][2] * -w + wcPM[3][2]) / w;   /* 逆向きの深さ (app.js の RZ): 投影行列 (z は 0..1 の逆向きに直して渡される) で壁の面の深さに */
   #endif
   wcDark = mix(1.0, 0.3, clamp(-wcIn / 2.6, 0.0, 1.0));
 }`;
