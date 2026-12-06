@@ -39,3 +39,4 @@ alphard10: "2006 Toyota Alphard" by Jean Wally's™ (JeanWallace10) - CC Attribu
 
 2026-12-05: 実在しない車種のローポリ (cars.dat の q_compact・q_sedan・q_suv・q_van) も一般車から外した。走る車は実在の車種の模型だけ。アクティ (acty_van・acty_truck) も外した。
 himedic: "Japanese Ambulance Van" by Pavel Gorbachev (paul_sawyer_11) - CC Attribution 4.0 - https://sketchfab.com/3d-models/japanese-ambulance-van-8785bdc40ea64f19907bcefe86aabb11 (tools/glb_stretch.mjs で後ろを伸ばし屋根を高くした)
+crown_sdx: "Toyota Crown Super Deluxe Mild Hybrid" by Andrasfi Games (andrasfi1027) - CC Attribution 4.0 - https://sketchfab.com/3d-models/toyota-crown-super-deluxe-mild-hybrid-6e357d856df44d98a615cac1d0c30b56 (トヨタのマーク・ボンネットの飾り・ナンバーの番号・メーターの上の文字を外した。タクシー (屋根の行灯はゲームで付ける) と自家用車に使う)

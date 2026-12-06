@@ -9915,8 +9915,8 @@ async function loadRealCars() {
     carModels.push({ name: cfg.kind, model: name, obj: holder, raw: rawScene, wheels: wheels.length >= 4 ? wheels : null, wAxis, real: true, paint: cfg.paint ? new RegExp(cfg.paint) : null, lens: cfg.lens ? new RegExp(cfg.lens) : null, hl: cfg.hl, colors: cfg.colors ? cfg.colors.map(h => parseInt(h.slice(1), 16)) : null });   /* colors: その車種に実際にある色 */ kinds.add(cfg.kind);
   }
   /* 実車モデルがある種類は、前の作りものの車を外す */
-  /* タクシーはカムリを使う (屋根の行灯は後で付く) */
-  if (!kinds.has('taxi')) { const cm = carModels.find(m => m.real && m.model === 'camry'); if (cm) { carModels.push({ ...cm, name: 'taxi', model: 'camry_taxi' }); kinds.add('taxi'); } }
+  /* タクシーはクラウン (スーパーデラックス、スマホは読まないのでカムリ) を使う (屋根の行灯は後で付く)。色は日本のタクシーの黒・黄・緑・白・紺 */
+  if (!kinds.has('taxi')) { const cm = carModels.find(m => m.real && m.model === 'crown_sdx') || carModels.find(m => m.real && m.model === 'camry'); if (cm) { carModels.push({ ...cm, name: 'taxi', model: cm.model + '_taxi', colors: [0x111214, 0x111214, 0x111214, 0x111214, 0xe0a61c, 0x2d6644, 0xebe8df, 0x243352] }); kinds.add('taxi'); } }
   /* 実在しない作りものの車 (箱の車・cars.dat のローポリ) は走らせない: 実車モデルが読めたら作りものは全部外す */
   if (kinds.size) for (let i = carModels.length - 1; i >= 0; i--) if (!carModels[i].real) carModels.splice(i, 1);
   window.__cars = { carModels, dressRealCar, carLightRig, tailLamp, turnLamp, headLamp, busGlow: v => { BUS_NIGHT_GLOW = v; } };   /* tools/carshow.js 用 */
@@ -12473,16 +12473,18 @@ const VEH_INFO = {
    車ごとに: 最高速 vmax (m/s)・発進 acc (m/s²)・出力 power・横の踏ん張り latG・当たりの強さ hit・エンジンの音の高さ engK (バスのディーゼルの何倍)・
    運転席の目の高さ eyeY と前の端からの距離 eyeF・追いかけるカメラの距離の倍率 camK・塗装の色。軸距離 (曲がり方) と大きさはモデルのタイヤ・箱から決める */
 const VEH_CARS = {
-  taxi: { model: 'camry', color: 0x111214, vmax: 41.7, acc: 3.0, power: 2.4, latG: 7.0, hit: 0.8, engK: 1.9, eyeY: 1.22, eyeF: 2.55, camK: 0.62 },
+  taxi: { model: 'crown_sdx', alt: 'camry', color: 0x111214, vmax: 41.7, acc: 3.0, power: 2.4, latG: 7.0, hit: 0.8, engK: 1.9, eyeY: 1.08, eyeF: 2.2, camK: 0.62 },
   keitruck: { model: 'carry', color: 0xf1f1ee, vmax: 33.3, acc: 2.1, power: 1.8, latG: 6.0, hit: 0.6, engK: 2.3, eyeY: 1.32, eyeF: 0.32, camK: 0.56 },   /* 軽トラのモデルは窓がテクスチャに描いてある (透けない) ので、目は前の窓のすぐ外 */
   sedan: { model: 'camry', color: 0xb9bcbf, vmax: 47.2, acc: 3.3, power: 2.6, latG: 7.5, hit: 0.8, engK: 2.0, eyeY: 1.1, eyeF: 2.25, camK: 0.62 },
+  crown: { model: 'crown_sdx', alt: 'camry', color: 0x141517, vmax: 44.4, acc: 3.1, power: 2.5, latG: 7.2, hit: 0.85, engK: 1.8, eyeY: 1.08, eyeF: 2.2, camK: 0.62 },   /* クラウン (自家用・社用車の黒) */
   dutro: { model: 'toyoace', color: 0xf1f1ee, vmax: 36.1, acc: 2.5, power: 1.9, latG: 5.0, hit: 1.3, engK: 1.25, eyeY: 1.5, eyeF: 0.9, camK: 0.82 },   /* toyoace の運転席の目 (2.05m だと屋根 1.9m より上で、運転席の視点が屋根の白い面になっていた) */
 };
-const VEH_ORDER = ['bus', 'truck', 'taxi', 'keitruck', 'sedan', 'dutro'];
+const VEH_ORDER = ['bus', 'truck', 'taxi', 'keitruck', 'sedan', 'crown', 'dutro'];
 Object.assign(VEH_INFO, {
   taxi: { name: 'タクシー', tag: 'タクシー', sub: 'セダンのタクシー (屋根に行灯)', stats: [['最高速', 150 / 170, '150 km/h'], ['発進', 3.0 / 3.3, '3.0 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.5, '普通']], note: '' },
   keitruck: { name: '軽トラ', tag: '軽トラ', sub: '軽トラック (キャリイ風)', stats: [['最高速', 120 / 170, '120 km/h'], ['発進', 2.1 / 3.3, '2.1 m/s²'], ['全長', 3.4 / 15, '3.4 m'], ['当たりの強さ', 0.35, '弱い']], note: '' },
   sedan: { name: '乗用車', tag: '乗用車', sub: '4ドアのセダン', stats: [['最高速', 170 / 170, '170 km/h'], ['発進', 3.3 / 3.3, '3.3 m/s²'], ['全長', 4.5 / 15, '4.5 m'], ['当たりの強さ', 0.5, '普通']], note: '' },
+  crown: { name: 'クラウン', tag: 'クラウン', sub: '4ドアの大きなセダン (自家用・社用車)', stats: [['最高速', 160 / 170, '160 km/h'], ['発進', 3.1 / 3.3, '3.1 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.55, '普通']], note: '' },
   dutro: { name: '商用バン', tag: '商用バン', sub: 'ハイエース型の商用バン', stats: [['最高速', 130 / 170, '130 km/h'], ['発進', 2.5 / 3.3, '2.5 m/s²'], ['全長', 4.7 / 15, '4.7 m'], ['当たりの強さ', 0.8, '強い']], note: '' },
 });
 for (const k in VEH_INFO) if (k === 'bus' || k === 'truck') { const I = VEH_INFO[k]; I.stats[0][1] = parseFloat(I.stats[0][2]) / 170; I.stats[1][1] = parseFloat(I.stats[1][2]) / 3.3; }   /* バー: 一番速い車 (170km/h・3.3m/s²) を 1 に */
@@ -12491,7 +12493,7 @@ window.__vehCrash = (...a) => typeof crashAt === 'function' && crashAt(...a); wi
 function vehNextKind(d) { const i = VEH_ORDER.indexOf(VEH.kind); return VEH_ORDER[(i + d + VEH_ORDER.length) % VEH_ORDER.length]; }
 /* 自分用の車を作る (一度だけ)。タイヤ (wheel_N)・軸距離・後ろの軸の位置・箱 */
 function vehCarObj(kind) {
-  const P = VEH_CARS[kind]; if (P.c) return P.c; const mdl = carModels.find(m => m.real && m.model === P.model); if (!mdl) return null;
+  const P = VEH_CARS[kind]; if (P.c) return P.c; const mdl = carModels.find(m => m.real && m.model === P.model) || (P.alt && carModels.find(m => m.real && m.model === P.alt)); if (!mdl) return null;   /* alt: スマホ (クラウンを読まない) はカムリ */
   const o = mdl.obj.clone(true); dressRealCar({ ...mdl, colors: [P.color] }, o, P.color, []); carContactShadow(o); o.visible = false; scene.add(o);
   const c = { obj: o, kind: mdl.name, model: mdl.model, x: 0, z: 0, h: 0, v: 0, wa: 0, wAxis: mdl.wAxis, glassM: [] };
   c.rw = (mdl.wheels || []).map(w => ({ o: o.getObjectByName(w.name), front: w.front, r: w.r })).filter(w => w.o);
