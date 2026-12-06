@@ -8,7 +8,7 @@ coaster: "toyota coaster 2017" by Emmet3DJFK (Emmetv96) - CC Attribution - https
 ergamio: "Isuzu Erga Mio bus" by own.guest (own.guest) - CC Attribution - https://sketchfab.com/3d-models/isuzu-erga-mio-bus-050e8acd0bbc4da0902a8a874ef10fca
 toyoace: "Low Poly Car: Toyota ToyoAce Van" by ROH3D (roh3d) - CC Attribution - https://sketchfab.com/3d-models/low-poly-car-toyota-toyoace-van-b8abd3caa4864f41aaba6a583591155d
 cars.dat.wasm の taxi: KayKit「City Builder Bits」(Kay Lousberg) の car_taxi と思われる - CC0 (いまは使わず、タクシーはゲームの中で作る)
-救急車はトヨエース (toyoace、ハイエース型のバン) を白く塗り、屋根の後ろを高くし、赤い帯・赤色灯・曇らせた後ろの窓をゲームの中で足して作る。パトカーはカムリ (camry) に、白黒の塗り分け・赤色灯・アンテナをゲームの中で足して作る。
+救急車は himedic (下の Japanese Ambulance Van) を、後ろを伸ばし屋根を高くして (スーパーロング・ハイルーフ風) 使う。横・後ろの窓はゲームの中で白いすりガラスにする。文字・ロゴなし。パトカーはカムリ (camry) に、白黒の塗り分け・赤色灯・アンテナをゲームの中で足して作る。
 ゲームから抜き出したと思われる模型 (ActsOfDoge の一般車・救急車・パトカー、Crown Athlete のパトカー) は 2026-12-05 に外した。
 
 ergamio (路線バス) のテクスチャは tools/bus_repaint.py で緑をオレンジに塗り直し、社名・番号・ナンバー・行先・ステッカー・透かしを消している。
@@ -38,3 +38,4 @@ royal: "toyota crown 90s" by fauziskecthfab (fauziskecthfab) - CC Attribution - 
 alphard10: "2006 Toyota Alphard" by Jean Wally's™ (JeanWallace10) - CC Attribution - https://sketchfab.com/3d-models/2006-toyota-alphard-6eec19100cdc4a2b8903d42d98910d91
 
 2026-12-05: 実在しない車種のローポリ (cars.dat の q_compact・q_sedan・q_suv・q_van) も一般車から外した。走る車は実在の車種の模型だけ。アクティ (acty_van・acty_truck) も外した。
+himedic: "Japanese Ambulance Van" by Pavel Gorbachev (paul_sawyer_11) - CC Attribution 4.0 - https://sketchfab.com/3d-models/japanese-ambulance-van-8785bdc40ea64f19907bcefe86aabb11 (tools/glb_stretch.mjs で後ろを伸ばし屋根を高くした)

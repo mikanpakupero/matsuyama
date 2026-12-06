@@ -9878,7 +9878,7 @@ function eihimePlate(type) {
 async function loadRealCars() {
   let raw; try { raw = await fetchBytes('cars2.dat.wasm', 3220000); } catch (e) { console.warn('cars2', e); return; }
   const hl = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true); const head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + hl))); let o = 4 + hl; const loader = new GLTFLoader(); const kinds = new Set();
-  const MOB_CARS = new Set(['carry', 'camry', 'coaster', 'ergamio', 'toyoace']);   /* スマホ: 種類ごとに1車種だけ (大型トラック・観光バスは作りものの車) */
+  const MOB_CARS = new Set(['carry', 'camry', 'coaster', 'ergamio', 'toyoace', 'himedic']);   /* スマホ: 種類ごとに1車種だけ (大型トラック・観光バスは作りものの車) */
   for (const [name, len, cfg] of head) {
     if (MOB && !MOB_CARS.has(name)) { o += len; continue; }
     const buf = raw.slice(o, o + len).buffer; o += len; let m;
@@ -10168,7 +10168,7 @@ function buildTraffic(n = 60) {
      同じ種類のモデルが何台あってもこの割合になるように、モデルの数で割る */
   /* 軽バン・平ボディのトラックは実車モデルが無く箱の作り物なので走らせない (その分は軽の背高・軽トラ・2t トラックへ) */
   /* 実在の模型だけ (軽は軽トラ、乗用車はカムリ) なので、軽の背高の分はカムリ・軽トラ・2t へ */
-  const weights = { kei_tall: 34, kei_van: 0, kei_truck: 18, compact: 18, sedan: 30, suv: 7, hiace: 5, taxi: 8, truck_2t: 10, truck_flat: 0, truck_4t: 2, minibus: 1, coach: 1, bus_route: 0 };
+  const weights = { kei_tall: 34, kei_van: 0, kei_truck: 18, compact: 18, sedan: 30, suv: 7, hiace: 5, taxi: 8, truck_2t: 10, truck_flat: 0, truck_4t: 2, minibus: 1, coach: 1, bus_route: 0, ambulance: 0 };   /* ambulance (ハイメディック) は fleet.js の救急車だけ */
   const nOf = {}; carModels.forEach(m => { nOf[m.name] = (nOf[m.name] || 0) + 1; });
   const bag = []; carModels.forEach((m, i) => { const w = weights[m.name] ?? 1, k = w ? Math.max(1, Math.round(w * 4 / nOf[m.name])) : 0; for (let j = 0; j < k; j++) bag.push(i); });   /* 路線バスは addBuses で別に走らせる */
   for (let i = 0; i < n; i++) {
@@ -28606,7 +28606,7 @@ const fltLens = (col, em) => new THREE.MeshStandardMaterial({ color: col, emissi
 
 /* ---------- 救急車 ---------- */
 /* 日本の救急車 (高規格救急車) = ハイエースのハイルーフ型。toyoace の模型 (形はハイエース型のバン) を白く塗り、屋根の後ろを高くし、赤い帯・屋根の前の赤色灯、後ろの窓は白く曇らせる。文字・マークは入れない */
-const fltAmbModel = () => carModels.find(m => m.real && m.model === 'toyoace') || carModels.find(m => m.real && m.name === 'hiace');
+const fltAmbModel = () => carModels.find(m => m.real && m.model === 'himedic') || carModels.find(m => m.real && m.model === 'toyoace') || carModels.find(m => m.real && m.name === 'hiace');
 /* 窓を白く曇らせる: ガラスの面に横・後ろから光線を当て、当たった所に白い小さな板を貼る (ガラスは1つの部品なので、前の窓は残して後ろの方だけ) */
 function fltFrost(obj, zMax) {
   obj.updateMatrixWorld(true); const glass = []; obj.traverse(o => { if (o.isMesh && o.visible) { const m = [].concat(o.material)[0]; if (/glass|window/i.test(m.name || '') || m.transparent) glass.push(o); } }); if (!glass.length) return;
@@ -28616,8 +28616,31 @@ function fltFrost(obj, zMax) {
   if (!pts.length) return; const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(st + 0.004, st + 0.004), new THREE.MeshStandardMaterial({ color: 0xd8dad8, roughness: 0.85, side: THREE.DoubleSide }), pts.length), M = new THREE.Object3D();
   pts.forEach(([x, y, z, s], i) => { M.position.set(x, y, z); M.rotation.set(0, s ? s * Math.PI / 2 : Math.PI, 0); M.updateMatrix(); im.setMatrixAt(i, M.matrix); }); im.userData.noBB = true; im.name = 'frost'; obj.add(im);
 }
+/* ハイメディック (高規格救急車) の模型: 白い塗装・赤い帯 (Red_Line)・屋根の赤色灯 (Flashlights) は模型のまま。横・後ろの窓 (Tinned_Glass) は白いすりガラスに、
+   赤色灯は左右で交互に光るレンズの材質に替える。文字・ロゴは無い (模型にも無い) */
+function fltAmbHimedic(mdl) {
+  const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(Object.assign({}, mdl, { colors: null }), obj, 0xf4f4f1, lampMats);
+  const frost = new THREE.MeshStandardMaterial({ color: 0xdfe1df, roughness: 0.8 }), lens = [fltLens(0x9a0804, 0xff0000), fltLens(0x9a0804, 0xff0000)], tailG = new THREE.MeshStandardMaterial({ color: 0x8a0a06, roughness: 0.2, transparent: true, opacity: 0.9 });
+  obj.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(obj), cx = (bb.min.x + bb.max.x) / 2, v = new THREE.Vector3();
+  obj.traverse(o => { if (!o.isMesh) return; const nm = [].concat(o.material).map(m => m.name || '').join('|');
+    if (/Tinned_Glass/.test(nm)) o.material = frost;
+    else if (/Rear_Glass/.test(nm)) o.material = tailG;
+    else if (/Flashlights/.test(nm)) { o.geometry.computeBoundingBox(); o.geometry.boundingBox.getCenter(v); o.localToWorld(v); o.material = lens[v.x < cx ? 0 : 1]; }
+    else for (const m of [].concat(o.material)) if (m.userData.paint || /^body$/i.test(m.name || '')) { m.color.setRGB(0.95, 0.95, 0.94); m.metalness = 0; m.roughness = 0.38; } });
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: 0xff1008, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 })); glow.scale.set(2.6, 1.1, 1); glow.position.set(cx, bb.max.y + 0.05, bb.max.z - (bb.max.z - bb.min.z) * 0.2); obj.add(glow);
+  /* ナンバー: 模型に板が無いので、前のバンパーと後ろの扉の下にゲームの白いナンバーを貼る (車体の面は前後から光線を当てて探す) */
+  { const meshes = []; obj.traverse(o => { if (o.isMesh) meshes.push(o); }); const rc = new THREE.Raycaster(), pm = new THREE.MeshStandardMaterial({ map: eihimePlate('white'), roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -2 });
+    for (const [y, dir] of [[0.5, -1], [0.72, 1]]) { const py = bb.min.y + y; let hz = null; for (const dx of [-0.15, 0, 0.15]) for (const dy of [-0.07, 0, 0.07]) { rc.set(new THREE.Vector3(cx + dx, py + dy, dir < 0 ? bb.max.z + 1 : bb.min.z - 1), new THREE.Vector3(0, 0, dir)); const h = rc.intersectObjects(meshes, false)[0]; if (h && (hz === null || -dir * (h.point.z - hz) > 0)) hz = h.point.z; } if (hz === null) continue;   /* 板の幅で一番手前の面 (グリルの隙間の奥に貼らない) */
+      const hit = { point: { z: hz } };
+      const g = new THREE.PlaneGeometry(0.33, 0.165), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i));   /* 板の絵は glTF 向き (上下が逆) */
+      const m = new THREE.Mesh(g, pm); m.position.set(cx, py, hit.point.z - dir * 0.012); if (dir > 0) m.rotation.y = Math.PI; obj.add(m); } }
+  obj.traverse(o => { if (o.isMesh) o.castShadow = true; }); carContactShadow(obj); obj.add(carBeam()); scene.add(obj);
+  const c = { obj, lampMats, x: 0, z: 0, h: 0, rx: 0, rz: 0, rh: 0, hl: mdl.hl, heavy: false, kind: 'hiace', model: 'ambulance', fleet: 'amb', lens, glow, emg: false, emgT: 20 + Math.random() * 40, ph: Math.random() * 6 };
+  if (mdl.wheels) { c.rw = mdl.wheels.map(w => ({ o: obj.getObjectByName(w.name), front: w.front, r: w.r })).filter(w => w.o); c.wAxis = mdl.wAxis; c.wa = 0; } c.wheels = [];
+  return c;
+}
 function fltAmbulance() {
-  const mdl = fltAmbModel(); if (!mdl) return null;
+  const mdl = fltAmbModel(); if (!mdl) return null; if (mdl.model === 'himedic') return fltAmbHimedic(mdl);
   const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(Object.assign({}, mdl, { colors: null }), obj, 0xf4f4f1, lampMats);
   const white = new THREE.MeshStandardMaterial({ color: 0xedeeec, roughness: 0.38 });
   obj.traverse(o => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.userData.paint || /^body$/i.test(m.name || '')) { m.color.setRGB(0.95, 0.95, 0.94); m.metalness = 0; m.roughness = 0.38; } });   /* 救急車は汚れのない白 (模型の色に掛けるので、真っ白にはならない) */
