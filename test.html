@@ -6306,8 +6306,11 @@ function physics(dt) {
 function updateCarVisual(dt) {
   car.position.set(S.x, S.y, S.z);
   /* 車輪の位置の地面の高さ (中心部の歩道は 15cm 高いので、乗り上げると片側・前後が持ち上がる) */
+  /* 前後の車輪の位置: 乗用車などは自分の車軸 (VEH.axZ・VEH.wb)。前はバスの車軸 (前 2.9m・後 -2.4m) で路面を拾っていたので、乗用車で壁に刺さると
+     前の点が車の先より前 (建物の中の高い所) に入り、前が持ち上がって前輪が 0.2〜0.5m 浮いたまま止まった (qa) */
+  const AXR = VEH.on && VEH.axZ != null ? VEH.axZ : BUS_REAR_AXLE, AXF = VEH.on && VEH.wb ? AXR + VEH.wb : BUS_FRONT_AXLE;
   const sF = Math.sin(S.h), cF = Math.cos(S.h), gAt = (a, l) => { const x = S.x + sF * a + cF * l, z = S.z + cF * a - sF * l; return Math.max(driveAt(x, z), groundAt(x, z) + swLift(x, z)); };   /* 道の上は描いている路面、歩道は歩道の高さ */
-  const fl = gAt(BUS_FRONT_AXLE, 1.0), fr = gAt(BUS_FRONT_AXLE, -1.0), rl = gAt(BUS_REAR_AXLE, 1.0), rr = gAt(BUS_REAR_AXLE, -1.0);
+  const fl = gAt(AXF, 1.0), fr = gAt(AXF, -1.0), rl = gAt(AXR, 1.0), rr = gAt(AXR, -1.0);
   /* 路面の細かい凹凸 (場所で決まる。同じ所を通れば同じように揺れる): 波長 1.3〜7m・高さ ±1.5cm ほど。マンホールのふたは周りより約1cm 沈んでいる。
      4つの車輪がそれぞれ拾うので、前輪と後輪が時間差で越えて車体が前後に揺れ、左右の差で少し傾く */
   const lid = (x, z) => { let h = 0; const M = MANHOLES.get(Math.floor(x / 20) + ',' + Math.floor(z / 20)); if (M) for (const m of M) { const d = Math.hypot(m[0] - x, m[2] - z); if (d < 0.42) h -= 0.009 * Math.min(1, (0.42 - d) / 0.08); } return h; };
@@ -6315,7 +6318,7 @@ function updateCarVisual(dt) {
     let h = lid(x, z) + 0.5 * (0.006 * Math.sin(0.9 * x + 0.3 * z) + 0.006 * Math.sin(0.35 * x - 0.8 * z + 1.3) + 0.004 * Math.sin(1.9 * x + 1.4 * z + 0.7) + 0.003 * Math.sin(-1.6 * x + 2.3 * z + 2.1) + 0.0015 * Math.sin(3.7 * x - 2.9 * z));   /* 細かい凹凸は半分 (ガタガタしすぎと言われた 2026-11-29) */
     return h; };
   const lidAt = (a, l) => lid(S.x + sF * a + cF * l, S.z + cF * a - sF * l);
-  const qFL = rough(BUS_FRONT_AXLE, 1.0), qFR = rough(BUS_FRONT_AXLE, -1.0), qRL = rough(BUS_REAR_AXLE, 1.0), qRR = rough(BUS_REAR_AXLE, -1.0);
+  const qFL = rough(AXF, 1.0), qFR = rough(AXF, -1.0), qRL = rough(AXR, 1.0), qRR = rough(AXR, -1.0);
   const ahead = (fl + fr) / 2, behind = (rl + rr) / 2, left = (fl + rl) / 2, right = (fr + rr) / 2;
   const latAcc = (S.v || 0) * (S.yaw || 0);
   // サスペンション: ブレーキで前のめり、加速で尻下がり、曲がると外側に傾き、ばね＋ダンパーで揺れ戻す
@@ -6326,11 +6329,11 @@ function updateCarVisual(dt) {
   if (Math.abs(kR) > 0.07 && Math.abs(kR) < 0.5) { SU.hv += kR * 5; SU.pv += kR * 0.9; }
   if (S.jolt) { SU.pv += S.jolt * 0.5; SU.hv += S.jolt * 2; S.jolt = 0; }
   /* マンホールのふたの縁: 車輪が落ちた・上がった瞬間に小さく突き上げる (コトン)。S.bumpN が 1 増え、S.bumpK に強さ 0〜1 (音はこれを見て鳴らせる) */
-  { const qF = lidAt(BUS_FRONT_AXLE, 1.0) + lidAt(BUS_FRONT_AXLE, -1.0), qR = lidAt(BUS_REAR_AXLE, 1.0) + lidAt(BUS_REAR_AXLE, -1.0), dF = qF - (SU.qf ?? qF), dR = qR - (SU.qr ?? qR); SU.qf = qF; SU.qr = qR; const sp = Math.min(1, Math.abs(S.v) / 12);
+  { const qF = lidAt(AXF, 1.0) + lidAt(AXF, -1.0), qR = lidAt(AXR, 1.0) + lidAt(AXR, -1.0), dF = qF - (SU.qf ?? qF), dR = qR - (SU.qr ?? qR); SU.qf = qF; SU.qr = qR; const sp = Math.min(1, Math.abs(S.v) / 12);
     for (const d of [dF, dR]) if (Math.abs(d) > 0.002) { SU.hv += d * 60 * sp; SU.pv += (d === dF ? -1 : 1) * d * 6 * sp; if (Math.abs(S.v) > 1.5 && d < 0) { S.bumpN = (S.bumpN || 0) + 1; S.bumpK = Math.min(1, Math.abs(d) * 80 * sp); } } }
   /* 向き: rotation.x が正 = 前が下がる、rotation.z が正 = 左が上がる。ブレーキ (acc<0) で前が沈み、加速で後ろが沈む。曲がると外側へ傾く (左へ曲がる = yaw>0 で右が沈む) */
   /* 路線バスは重心が高くばねが柔らかいので、ロールは大きめ (0.5G で約4°) で、約0.6秒周期でゆったり揺れ戻す */
-  const pT = THREE.MathUtils.clamp(-(S.acc || 0) * 0.0105, -0.06, 0.08) + ((qRL + qRR) - (qFL + qFR)) / 2 / (BUS_FRONT_AXLE - BUS_REAR_AXLE), rT = THREE.MathUtils.clamp(latAcc * 0.021, -0.13, 0.13) + ((qFL + qRL) - (qFR + qRR)) / 2 / 2.0;
+  const pT = THREE.MathUtils.clamp(-(S.acc || 0) * 0.0105, -0.06, 0.08) + ((qRL + qRR) - (qFL + qFR)) / 2 / (AXF - AXR), rT = THREE.MathUtils.clamp(latAcc * 0.021, -0.13, 0.13) + ((qFL + qRL) - (qFR + qRR)) / 2 / 2.0;
   /* ふわふわ (プレイヤーの希望 2026-11-26「硬すぎ。もっとゆっくりふわふわ」): 前後 約0.7Hz・左右 約0.45Hz、減衰を弱めて1〜2回ゆらっと揺れ戻す */
   SU.pv += ((pT - SU.p) * 14 - SU.pv * 2.25) * ddt; SU.p += SU.pv * ddt;   /* もう少し柔らかく (2026-11-29): ばねを 3/4 に、揺れの戻り方 (減衰比) は同じ */
   SU.rv += ((rT - SU.r) * 6 - SU.rv * 1.25) * ddt; SU.r += SU.rv * ddt;
@@ -6342,7 +6345,7 @@ function updateCarVisual(dt) {
      ばねの上で動かす (ピッチ SU.p・ロール SU.r・上下 SU.h・ニーリング)。あとから car に足された部品 (ランプなど) も車体へ移す */
   let B = car.userData.body; if (!B) { B = car.userData.body = new THREE.Group(); B.name = 'busBody'; car.add(B); }
   if (car.children.length !== car.userData.bodyN) { const ws = new Set((car.userData.wheels || []).map(w => w.piv)); for (const o of [...car.children]) if (o !== B && !ws.has(o)) B.attach(o); car.userData.bodyN = car.children.length; }
-  const pitch0 = Math.atan2(behind - ahead, BUS_FRONT_AXLE - BUS_REAR_AXLE), roll0 = Math.atan2(left - right, 2.0), gk = 1 - Math.exp(-ddt / 0.12);   /* 路面の傾きはなめらかに追う (路面のつなぎ目の小さな段差で車体がガタガタしないように) */
+  const pitch0 = Math.atan2(behind - ahead, AXF - AXR), roll0 = Math.atan2(left - right, 2.0), gk = 1 - Math.exp(-ddt / 0.12);   /* 路面の傾きはなめらかに追う (路面のつなぎ目の小さな段差で車体がガタガタしないように) */
   SU.gp = SU.gp === undefined ? pitch0 : SU.gp + (pitch0 - SU.gp) * gk; SU.gr = SU.gr === undefined ? roll0 : SU.gr + (roll0 - SU.gr) * gk; const pitch = SU.gp, roll = SU.gr;
   car.position.y = Math.max(S.y, (ahead + behind) / 2);
   car.rotation.set(pitch, S.h + (S.beta || 0), roll, 'YXZ');   /* ドリフト中は車体を進む向きより内側へ振る (S.beta) */
@@ -21329,8 +21332,12 @@ function crSkip(o) {
   if (!o.isMesh || o.isInstancedMesh || o.name === 'csh' || o.userData.noBB || o.userData.crPart || !o.geometry || !o.geometry.attributes.position) return true;
   if (!o.visible && !o.userData.vis0) return true;
   const m = Array.isArray(o.material) ? o.material[0] : o.material; if (!m || m.blending === THREE.AdditiveBlending || m.colorWrite === false) return true;
+  if (m.transparent && m.depthWrite === false && crCls(m) !== 'glass') return true;   /* 路面の光の明るみ・光の板 (透けて奥行きを書かない) は車体ではない */
+  const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox(); const s = g.boundingBox.getSize(_cSk).multiply(o.getWorldScale(_cSk2));
+  if (s.y < 0.03 && Math.max(s.x, s.z) > 5) return true;   /* 水平で大きい薄い板 (ライトの当たる路面など)。これを車の大きさに入れると、車が 10m 以上と測られて中身が車の外に出た */
   return false;
 }
+const _cSk = new THREE.Vector3(), _cSk2 = new THREE.Vector3();
 const crIsWheel = o => { for (let q = o; q && q.userData && !q.userData.crash; q = q.parent) if (/^wheel_\d+$/.test(q.name || '')) return true; return o.geometry && o.geometry.type === 'CylinderGeometry'; };
 /* 車の外形 (root の座標で)。最初に壊れたとき一度だけ測る */
 function crBoxOf(root) {
@@ -21566,8 +21573,8 @@ function crashAt(root, wx, wz, imp, vx, vz, opt) {
     crCrack(root, mds, hx, hy + Math.min(0.9, H * 0.35), hz, R);
   }
   if (lvl >= 3 || k >= 10) {   /* 10m/s〜 でバンパーが外れかけてぶら下がる */
-    if (front && !R.took['bumper' + face]) {   /* バンパー: 端の低い所を切り取る。後ろに暗い中身の板を置いて穴を隠す */
-      const zr = Math.min(0.42, L * 0.085), yTop = bb.min.y + Math.min(H * 0.42, 0.78), Z = { x0: bb.min.x - 0.05, x1: bb.max.x + 0.05, y0: bb.min.y + 0.06, y1: yTop, z0: Math.min(zEnd, zEnd + zs * zr) - 0.05, z1: Math.max(zEnd, zEnd + zs * zr) + 0.05 };
+    if (front && W > 1.0 && !R.took['bumper' + face]) {   /* バイク (幅 1m 以下) にはバンパーが無い */   /* バンパー: 端の低い所を切り取る。後ろに暗い中身の板を置いて穴を隠す */
+      const zr = Math.min(0.42, L * 0.085), yTop = bb.min.y + Math.min(H * 0.42, 0.78, 0.2 + H * 0.22), Z = { x0: bb.min.x - 0.05, x1: bb.max.x + 0.05, y0: bb.min.y + 0.06, y1: yTop, z0: Math.min(zEnd, zEnd + zs * zr) - 0.05, z1: Math.max(zEnd, zEnd + zs * zr) + 0.05 };
       const BT = crBumperTake(mds, R, bb, face, zs, zEnd, zr, yTop, W), P = BT.P; CR.bshape = BT.shape;
       if (P.length) { R.took['bumper' + face] = 1; const part = crPart(P); crCrumple(part, hx - part.c.x, zs, k);
         { const box = crInner(part, zEnd, zs, face, side, k); box.userData.crFace = face;   /* 切った面より奥 (へこんだ骨組みに見える) */ crHideRig(root, Z, R); root.add(box); R.add.push(box); }
@@ -21620,10 +21627,14 @@ function crVCMesh(A) {
    前はラジエーター (ひれの横線) とファンの覆い・ライトの裏・ホース、後ろはマフラーの端・牽引フック。いちばん奥に暗いふさぎの板 (穴から向こうが見えない)。
    バンパーがあった輪郭より外 (端より外・上下左右) には出ない */
 function crInner(part, zEnd, zs, face, side, k) {
-  const mob = typeof MOB !== 'undefined' && MOB, A = { p: [], c: [] }, sx = Math.min(1.9, part.size.x), sy = Math.min(0.6, part.size.y), sz = Math.min(0.6, Math.max(0.12, part.size.z)), cx = part.c.x, cy = part.c.y;   /* バンパーとして外れた部品が大きすぎても、中身は普通のバンパーの大きさまで */
-  const W = sx * 0.8, Hh = sy * 0.8, t0 = Math.min(0.06, sz * 0.2), D = Math.min(0.4, sz * 0.8), x = f => cx + f * W / 2, y = f => cy + f * Hh / 2, z = t => zEnd + zs * t;
-  const bx = (fx0, fx1, fy0, fy1, ta, tb, col) => { const za = z(t0 + D * ta), zb = z(t0 + D * tb); wcBox(A, x(fx0), x(fx1), y(fy0), y(fy1), Math.min(za, zb), Math.max(za, zb), col); };
-  wcBox(A, cx - sx * 0.46, cx + sx * 0.46, cy - sy * 0.45, cy + sy * 0.45, Math.min(z(t0 + D), z(t0 + D + 0.02)), Math.max(z(t0 + D), z(t0 + D + 0.02)), 0x141517);   /* ふさぎの板 (いちばん奥) */
+  /* 大きさ・位置は外したバンパーの実際の形 (部品の箱) から: 幅はバンパーの 84% まで・高さはバンパーの 84% まで (中心もバンパーの中心)・
+     前後はバンパーの厚みの半分 (3cm 以上) より奥から。外れた所が黒いバンパーのように見えないよう、穴の奥に引っ込める。だからバンパーが付いている間は外から見えず、外れても穴より大きくはみ出さない */
+  const mob = typeof MOB !== 'undefined' && MOB, A = { p: [], c: [] }, sx = Math.min(1.9, part.size.x), sy = Math.min(0.6, part.size.y), sz = Math.max(0.1, part.size.z), cx = part.c.x, cy = part.c.y;
+  const zF = part.c.z - zs * part.size.z / 2;   /* バンパーのいちばん外の面 (前なら一番前) */
+  CR.bump = [part.c.x, part.c.y, part.c.z, part.size.x, part.size.y, part.size.z].map(v => +v.toFixed(2));   /* 確かめる用 */
+  const W = sx * 0.8, Hh = sy * 0.72, t0 = Math.max(0.03, Math.min(0.32, sz * 0.5)), D = Math.min(0.32, Math.max(0.12, sz * 0.55)), x = f => cx + f * W / 2, y = f => cy + f * Hh / 2, z = t => zF + zs * t;
+  const bx = (fx0, fx1, fy0, fy1, ta, tb, col) => { const za = z(t0 + D * ta), zb = z(t0 + D * tb); wcBox(A, x(Math.max(-1.05, fx0)), x(Math.min(1.05, fx1)), y(Math.max(-1.05, fy0)), y(Math.min(1.05, fy1)), Math.min(za, zb), Math.max(za, zb), col); };
+  wcBox(A, cx - sx * 0.42, cx + sx * 0.42, cy - sy * 0.38, cy + sy * 0.38, Math.min(z(t0 + D), z(t0 + D + 0.02)), Math.max(z(t0 + D), z(t0 + D + 0.02)), 0x141517);   /* ふさぎの板 (いちばん奥、バンパーの 84%) */
   const ben = Math.min(0.25, Math.max(0, k - 10) * 0.03);   /* 梁: 強く当たるほど真ん中が奥へ (3つに分けて) */
   for (let i = 0; i < 3; i++) { const b = i === 1 ? ben : ben * 0.4; bx(-1 + i * 0.667, -1 + (i + 1) * 0.667, -0.05, 0.3, 0.02 + b, 0.24 + b, 0x4a4d52); }
   for (const s of [-1, 1]) bx(s * 0.72 - 0.09, s * 0.72 + 0.09, 0.0, 0.25, 0.24, 0.62, 0x3c3f44);   /* クラッシュボックス */
@@ -21660,14 +21671,14 @@ function crBumperTake(mds, R, bb, face, zs, zEnd, zr, yTop, W) {
   for (const md of mds) { if (md.wheel) continue; const { P, nV } = md; for (let v = 0; v < nV; v++) { const y = P[v * 3 + 1]; if (y < y0 || y > yTop) continue; const b = bin(P[v * 3]); fr[b] = face === 'F' ? Math.max(fr[b], P[v * 3 + 2]) : Math.min(fr[b], P[v * 3 + 2]); } }
   const out = [];
   for (const md of mds) { if (md.wheel) continue; const { C, nT, dead, mi, cls } = md, tris = [];
-    for (let t = 0; t < nT; t++) { if (dead[t] || md.inT && md.inT[t] || !ok(cls[mi[t]])) continue; const y = C[t * 3 + 1]; if (y < y0 || y > yTop) continue; const f = fr[bin(C[t * 3])]; if (Math.abs(f) > 1e8) continue; const d = (f - C[t * 3 + 2]) * -zs; if (d >= -0.02 && d <= zr) tris.push(t); }
+    for (let t = 0; t < nT; t++) { if (dead[t] || md.inT && md.inT[t] || !ok(cls[mi[t]])) continue; const y = C[t * 3 + 1]; if (y < y0 || y > yTop) continue; const f = fr[bin(C[t * 3])]; if (Math.abs(f) > 1e8 || (zEnd - f) * -zs > 0.45) continue;   /* その横の位置でいちばん前が車の端より 45cm 以上奥 (キャブの角の外など) は、バンパーではない (荷台の後ろまで切っていた) */ const d = (f - C[t * 3 + 2]) * -zs; if (d >= -0.02 && d <= zr) tris.push(t); }
     if (tris.length) out.push(crTake(md, tris, R)); }
   return { P: out, shape: 2 };
 }
 /* ドア: 横から強く当たると、当たった所に近いドアの外板 (車輪と車輪の間、敷居から窓の下まで) が凹んで外れる。12〜16m/s は前の端 (ちょうつがい) で開いてぶら下がり、
    それより強いと飛ぶ。ドアの窓は割れて散り、奥にドアの内張りの板を置く。バス・トラック (高さ 2.4m・長さ 6.5m 超) は外さない */
 function crDoor(root, mds, R, bb, face, side, hz, k, vx, vz, ow, opt) {
-  const W = bb.max.x - bb.min.x, H = bb.max.y - bb.min.y, L = bb.max.z - bb.min.z; if (H > 2.4 || L > 6.5) return;
+  const W = bb.max.x - bb.min.x, H = bb.max.y - bb.min.y, L = bb.max.z - bb.min.z; if (H > 2.4 || L > 6.5 || W < 1.0) return;   /* バイクにはドア・ボンネットが無い */
   const mz = (bb.min.z + bb.max.z) / 2; let zF = bb.max.z - L * 0.3, zB = bb.min.z + L * 0.3;
   for (const md of mds) { if (!md.wheel) continue; const c = md.bb.getCenter(_cV2), r = (md.bb.max.y - md.bb.min.y) / 2; if (c.z > mz) zF = Math.min(zF, c.z - r * 1.15); else zB = Math.max(zB, c.z + r * 1.15); }
   if (zF - zB < 0.8) return; const mid = (zF + zB) / 2; let z0 = zB, z1 = zF; if (zF - zB > 1.9) { if (hz > mid) z0 = mid + 0.02; else z1 = mid - 0.02; }
@@ -21711,7 +21722,7 @@ function crCrush(mds, R, bb, face, C) {
 /* ボンネット (後ろはトランクのふた): 上を向いた外板を切り出し、しわを付けて奥の端 (ちょうつがい) で跳ね上がる (22m/s〜 は飛ぶ)。下にエンジンルーム (後ろは荷室) を置く。
    上を向いた面が少ない車 (ワンボックス・軽トラ・バス) はしない */
 function crHood(root, mds, R, bb, face, k, vx, vz, ow, opt) {
-  const W = bb.max.x - bb.min.x, H = bb.max.y - bb.min.y, L = bb.max.z - bb.min.z; if (H > 2.4 || L > 6.5) return;
+  const W = bb.max.x - bb.min.x, H = bb.max.y - bb.min.y, L = bb.max.z - bb.min.z; if (H > 2.4 || L > 6.5 || W < 1.0) return;   /* バイクにはドア・ボンネットが無い */
   const zE = face === 'F' ? bb.max.z : bb.min.z, zs = face === 'F' ? -1 : 1, len = Math.min(1.4, L * 0.3), Z = { x0: bb.min.x + 0.04, x1: bb.max.x - 0.04, y0: bb.min.y + H * 0.42, y1: bb.min.y + H * 0.72, z0: Math.min(zE, zE + zs * len), z1: Math.max(zE, zE + zs * len) };
   const pieces = []; let n = 0;
   for (const md of mds) { if (md.wheel || !crBoxHit(Z, md.bb)) continue; const { C, nT, dead, mi, cls, P, vi } = md, tris = [];
@@ -21721,8 +21732,8 @@ function crHood(root, mds, R, bb, face, k, vx, vz, ow, opt) {
     if (tris.length) { pieces.push(crTake(md, tris, R)); n += tris.length; } }
   if (n < 16) { for (const p of pieces) { /* 少なすぎ: 戻せないので小さい部品として飛ばす */ } if (pieces.length) crFling(root, crPart(pieces), vx * 0.4 + ow[0] * 2, vz * 0.4 + ow[1] * 2, 2, true); return; }
   const part = crPart(pieces), s = part.size, hb = part.c.y - s.y / 2;
-  /* エンジンルーム / 荷室: ボンネットの下 (高さ hb まで)、ボンネットの前後・左右の範囲の中に詰める (大きさはボンネットの寸法から)。小さい部品も1つの形にまとめる。スマホは大きい物だけ */
-  { const A = { p: [], c: [] }, mob = typeof MOB !== 'undefined' && MOB, cx = part.c.x, szL = Math.min(s.z, (bb.max.z - bb.min.z) * 0.3), za = part.c.z - szL / 2, zb = part.c.z + szL / 2, sx = Math.min(s.x, bb.max.x - bb.min.x - 0.1) * 0.92,   /* 大きさは車の幅・長さの 3割までに (ボンネットとして見つけた部品が大きすぎる模型でも、壁が車の外へ出ない) */ yb = bb.min.y + H * 0.18, yt = Math.max(yb + 0.25, hb - 0.05), h = yt - yb;
+  /* エンジンルーム / 荷室: 車の端から ins (バンパーの奥行きくらい) は空けて、バンパーの中・外へ出ないように (前は端いっぱいに置いていて、バンパーが外れると車の幅の黒い箱に見えた)。ボンネットの下 (高さ hb まで)、ボンネットの前後・左右の範囲の中に詰める (大きさはボンネットの寸法から)。小さい部品も1つの形にまとめる。スマホは大きい物だけ */
+  { const A = { p: [], c: [] }, mob = typeof MOB !== 'undefined' && MOB, cx = part.c.x, szL = Math.min(s.z, (bb.max.z - bb.min.z) * 0.3), ins = Math.min(0.5, Math.max(0.2, (bb.max.z - bb.min.z) * 0.075)), za = face === 'F' ? part.c.z - szL / 2 : Math.min(part.c.z + szL / 2 - 0.2, Math.max(part.c.z - szL / 2, bb.min.z + ins)), zb = face === 'F' ? Math.max(za + 0.2, Math.min(part.c.z + szL / 2, bb.max.z - ins)) : part.c.z + szL / 2, sx = Math.min(s.x, bb.max.x - bb.min.x - 0.1) * 0.92,   /* 大きさは車の幅・長さの 3割までに (ボンネットとして見つけた部品が大きすぎる模型でも、壁が車の外へ出ない) */ yb = bb.min.y + H * 0.18, yt = Math.max(yb + 0.25, hb - 0.05), h = yt - yb;
     const zi = t => face === 'F' ? zb - (zb - za) * t : za + (zb - za) * t;   /* t: 0 = 前 (後ろ) の端、1 = 奥 (車室の側) */
     const bx = (fx0, fx1, fy0, fy1, t0, t1, col) => { const p = zi(t0), q = zi(t1); wcBox(A, cx + fx0 * sx / 2, cx + fx1 * sx / 2, yb + fy0 * h, yb + fy1 * h, Math.min(p, q), Math.max(p, q), col); };
     bx(-1, 1, 0, 0.04, 0, 1, 0x1b1c1e);   /* 底 */
