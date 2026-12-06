@@ -19864,7 +19864,7 @@ function hitStep() {
       const o = hitOverlap(it, fx, fz, rx, rz, it.k && !it.car ? 0.05 : 0); if (!o) continue;
       if (it.car) { hitCarPush(hitCarStart(it), o, tfx, tfz, rx, rz); continue; }   /* 止めてある車: 動き出す */
       if (it.k) { const K = hitK(it); if (Math.abs(S.v) >= K.v / hitPow()) { hitKnock(it, o.nx, o.nz); continue; } }
-      else if (it.ref && hitLazy(it, o)) continue;   /* 自動で倒せる物にならなかった低い物・柱 (植え込みのブロック・柵の柱など): 当たった時にその部品を倒す */
+      else if ((it.ref || it.refs) && hitLazyAny(it, o)) continue;   /* 自動で倒せる物にならなかった低い物・柱 (植え込みのブロック・柵の柱など): 当たった時にその部品を倒す */
       if (HIT.ghost) continue;   /* 動画用 (window.__hit.ghost): 狭い道で柱・止まる物に引っかからない */
       hitSolid(o.nx, o.nz, o.pen, tfx, tfz); HIT.last = it; } }
   hitReKick(fx, fz, rx, rz, tfx, tfz);
@@ -19879,15 +19879,51 @@ function hitStep() {
   if (hitPow() > 1) hitBoostOthers();
   const ms = performance.now() - t0; HIT.ms += (ms - HIT.ms) * 0.05; HIT.msMax = Math.max(HIT.msMax * 0.995, ms);
 }
-/* 止まる物として登録した部品 (it.ref = { p: 部品, bb: 箱, sib: 同じ部品の登録すべて }) を、当たったときに倒せる物にして倒す。大きい物 (幅 4.5m 以上・高さ 13m 以上)・遠景は倒さない */
-function hitLazy(it, o) {
-  const r = it.ref; if (r.no) return false; const b = r.bb, h = b[4] - b[1], ext = Math.max(b[3] - b[0], b[5] - b[2]);
-  if (ext > 4.5 || h > 13 || h < 0.3 || /^far/.test(it.src || '')) { r.no = 1; return false; }
-  if (!r.K) { const vol = Math.min(1.2, (b[3] - b[0]) * h * (b[5] - b[2])), m = /#([0-9a-f]{6})/.exec(it.src || ''), c = m ? parseInt(m[1], 16) : 0, gr = ((c >> 8) & 255) > ((c >> 16) & 255) + 8 && ((c >> 8) & 255) > (c & 255) + 8;
-    r.K = h < 1.6 ? { mat: gr ? 'wood' : 'plastic', v: 0.8, slow: gr ? 0.02 : 0.04, mode: 'fly' } : hitAutoK(h, vol); }   /* 緑の低い物 (植え込み) は葉の音で軽く飛ぶ */
+/* 止まる物として登録した部品 (it.ref = { p: 部品, bb: 箱, sib: 同じ部品の登録すべて }) を、当たったときに倒せる物にして倒す。
+   2つ以上の部品が塗った升目 (it.refs) は、それぞれの部品で調べる (前は どれも覚えず、柵・植え込み・仮囲い・木の多くが壊れなかった)。
+   長い物 (幅 4.5m 超): 背の低い薄い物 (柵・植え込み・仮囲い・工事のバリケード、高さ 3.3m まで) は、14m までなら丸ごと押し倒し (高い物) か飛ばし (低い物)、
+   もっと長ければ当たった所の 6m までを外す (「ぜーんぶ壊れてくれや」)。高さ 13m 超 (建物の一部)・遠景は倒さない */
+function hitLazyAny(it, o) { if (it.ref) return hitLazyR(it.ref, it, o); let any = false; for (const r of it.refs) if (!r.no && hitLazyR(r, it, o)) any = true; return any; }
+function hitLazy(it, o) { return hitLazyR(it.ref, it, o); }
+function hitPartInfo(r) {   /* 部品の三角形の中心 (世界の x, z) と、横の広がりの細い向きの幅 (主成分) を一度だけ測る */
+  if (r.info) return r.info; const p = r.p; if (!p.tm || p.tris.length > 60000) return (r.info = { thin: 99, cen: null });
+  const g = p.tm.geometry, pos = g.attributes.position, I = g.index, W = p.tm.matrixWorld, T = p.tris, cen = new Float32Array(T.length * 2); let mx = 0, mz = 0;
+  for (let q = 0; q < T.length; q++) { let x = 0, z = 0; for (let c = 0; c < 3; c++) { const v = I ? I.getX(T[q] * 3 + c) : T[q] * 3 + c; _hV.fromBufferAttribute(pos, v).applyMatrix4(W); x += _hV.x; z += _hV.z; } cen[q * 2] = x / 3; cen[q * 2 + 1] = z / 3; mx += x / 3; mz += z / 3; }
+  mx /= T.length || 1; mz /= T.length || 1; let a = 0, b = 0, c2 = 0; for (let q = 0; q < T.length; q++) { const dx = cen[q * 2] - mx, dz = cen[q * 2 + 1] - mz; a += dx * dx; b += dx * dz; c2 += dz * dz; }
+  const th = 0.5 * Math.atan2(2 * b, a - c2), ux = Math.cos(th), uz = Math.sin(th); let lo = 1e9, hi = -1e9; for (let q = 0; q < T.length; q++) { const d = -(cen[q * 2] - mx) * uz + (cen[q * 2 + 1] - mz) * ux; lo = Math.min(lo, d); hi = Math.max(hi, d); }
+  return (r.info = { cen, thin: hi - lo, ux, uz });
+}
+function hitLazyK(r, h, ext, b) {
+  const vol = Math.min(1.2, (b[3] - b[0]) * h * (b[5] - b[2])), m = /#([0-9a-f]{6})/.exec(r.p.src || ''), c = m ? parseInt(m[1], 16) : 0, gr = ((c >> 8) & 255) > ((c >> 16) & 255) + 8 && ((c >> 8) & 255) > (c & 255) + 8;
+  if (ext > 4.5) return h > 1.3 ? { mat: 'metal', v: 1.4, slow: 0.08, mode: 'tip' } : { mat: gr ? 'wood' : 'concrete', v: 1.0, slow: gr ? 0.03 : 0.06, mode: 'fly' };   /* 長い物: 高い (仮囲い・柵) は根元から倒れ、低い (植え込み・バリケード) は飛ぶ */
+  return h < 1.6 ? { mat: gr ? 'wood' : 'plastic', v: 0.8, slow: gr ? 0.02 : 0.04, mode: 'fly' } : hitAutoK(h, vol);   /* 緑の低い物 (植え込み) は葉の音で軽く飛ぶ */
+}
+function hitLazyR(r, it, o) {
+  if (r.no) return false; const b = r.bb, h = b[4] - b[1], ext = Math.max(b[3] - b[0], b[5] - b[2]);
+  if (h > 13 || h < 0.3 || /^far/.test(r.p.src || it.src || '')) { r.no = 1; return false; }
+  if (ext > 4.5) { let thin = false; if (r.p.tm && h <= 3.3) { const inf = hitPartInfo(r); thin = inf.thin <= 1.3; if (thin && ext > 14) return hitLazySeg(r, it, o, h); }
+    if (!thin && ext > 9) { r.no = 1; return false; } }   /* 9m までの広い物 (上屋・売店・植え込みの台) は丸ごと倒す。それより広い厚い物 (ホーム・建物の一部) は倒さない */
+  if (!r.K) r.K = hitLazyK(r, h, ext, b);
   if (Math.abs(S.v) < r.K.v / hitPow()) return false;
-  const nit = { k: 'auto', K: r.K, x: (b[0] + b[3]) / 2, z: (b[2] + b[5]) / 2, y0: b[1], y1: b[4], py: b[1], parts: [r.p], lie: Math.PI / 2 - 0.06, src: it.src, tall: h > 5, bb: b, r: Math.max(0.12, ext / 2), lazy: r };
-  for (const s of r.sib) s.down = true; hitKnock(nit, o.nx, o.nz); return true;
+  const nit = { k: 'auto', K: r.K, x: (b[0] + b[3]) / 2, z: (b[2] + b[5]) / 2, y0: b[1], y1: b[4], py: b[1], parts: [r.p], lie: Math.PI / 2 - 0.06, src: r.p.src || it.src, tall: h > 5, bb: b, r: Math.max(0.12, ext / 2), lazy: r };
+  if (ext > 4.5) { nit.x = it.x; nit.z = it.z; }   /* 長い物は当たった所を軸に倒れる */
+  for (const s of r.sib) s.down = true; r.no = 1; hitKnock(nit, o.nx, o.nz); return true;
+}
+/* 長い物 (14m 超) の、当たった所の三角形だけを外して倒す。index でつながった三角形は一緒に外す (片方だけ外すと隣の面が引きのばされる)。外した所が 6m を超えたら外さない */
+function hitLazySeg(r, it, o, h) {
+  const inf = hitPartInfo(r), p = r.p, T = p.tris, I = p.tm.geometry.index, cen = inf.cen, gone = r.gone || (r.gone = new Set()), R = 1.6; if (!cen) return false;
+  const K = r.K || (r.K = hitLazyK(r, h, 99, r.bb)); if (Math.abs(S.v) < K.v / hitPow()) return false;
+  const pick = new Set(); for (let q = 0; q < T.length; q++) if (!gone.has(q) && Math.hypot(cen[q * 2] - it.x, cen[q * 2 + 1] - it.z) < R) pick.add(q);
+  if (!pick.size) return false;
+  if (I) { const vOf = q => [I.getX(T[q] * 3), I.getX(T[q] * 3 + 1), I.getX(T[q] * 3 + 2)]; let grew = true, n = 0;
+    while (grew && n++ < 6) { grew = false; const vs = new Set(); for (const q of pick) for (const v of vOf(q)) vs.add(v);
+      for (let q = 0; q < T.length; q++) if (!pick.has(q) && !gone.has(q) && vOf(q).some(v => vs.has(v))) { pick.add(q); grew = true; } } if (grew) return false; }
+  let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9; for (const q of pick) { x0 = Math.min(x0, cen[q * 2]); x1 = Math.max(x1, cen[q * 2]); z0 = Math.min(z0, cen[q * 2 + 1]); z1 = Math.max(z1, cen[q * 2 + 1]); }
+  if (Math.max(x1 - x0, z1 - z0) > 6) return false;
+  const tris = new Uint32Array([...pick].map(q => T[q])); for (const q of pick) gone.add(q);
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, sib = r.sib.filter(s => !s.down && Math.abs(s.x - cx) < (x1 - x0) / 2 + 0.6 && Math.abs(s.z - cz) < (z1 - z0) / 2 + 0.6);
+  const nit = { k: 'auto', K, x: cx, z: cz, y0: r.bb[1], y1: r.bb[4], py: r.bb[1], parts: [{ tm: p.tm, tris, src: p.src }], lie: Math.PI / 2 - 0.06, src: p.src, tall: false, r: Math.max(0.3, Math.max(x1 - x0, z1 - z0) / 2), lazy: { sib }, seg: { r, pick: [...pick] } };
+  for (const s of sib) s.down = true; hitKnock(nit, o.nx, o.nz); return true;
 }
 /* 倒れた物・飛んで止まった物に、もう一度ぶつかったら飛ばす (何度でも)。止まっている破片の箱は止まったときに一度だけ測る */
 const _hRB = new THREE.Box3();
@@ -20250,7 +20286,8 @@ function hitRestore(it) {
       else if (p.obj) { const o = p.obj; s.parent.add(o); o.position.copy(s.pos); o.quaternion.copy(s.q); o.scale.copy(s.s); o.traverse(q => { q.layers.mask = q.userData.shProxyMesh ? (typeof SH_LAYER === 'number' ? 1 << SH_LAYER : 2) : 1; }); } }
     if (it.k === 'tree') TREES.lodOn = false; if (it.stump) { scene.remove(it.stump); it.stump = null; } }
   if (it.wsave) { for (const W of it.wsave) { W.segs.forEach((s, i) => { for (let c = 0; c < 2; c++) W.a.setXYZ(s + c, W.vals[i * 6 + c * 3], W.vals[i * 6 + c * 3 + 1], W.vals[i * 6 + c * 3 + 2]); }); W.a.needsUpdate = true; } it.wsave = null; }
-  if (it.lazy) for (const s of it.lazy.sib) s.down = false;
+  if (it.lazy) { for (const s of it.lazy.sib) s.down = false; if (it.lazy.p) it.lazy.no = 0; }
+  if (it.seg) { for (const q of it.seg.pick) it.seg.r.gone.delete(q); it.seg = null; }   /* 長い物の外した所を戻す */
   it.saved = null; if (it.car) HIT.cars = HIT.cars.filter(d => d.it !== it);
   if (it.trainCar) { const c = it.trainCar; c.derail = false; const T = it.T; if (T && T.cars ? T.cars.every(q => !q.derail) : true) { T.derail = false; if (T.cars) { T.v = 0; poseTrain(T); } } }
   if (it.taxi) { const c = it.taxi, cs = c.obj.getObjectByName('csh'); if (cs) cs.visible = true; c.x = it.x; c.z = it.z; c.h = it.yaw; c.obj.position.set(it.x, typeof driveAt === 'function' ? driveAt(it.x, it.z) : it.py, it.z); c.obj.rotation.set(0, it.yaw, 0); }
@@ -20277,7 +20314,60 @@ function hitClearCar(d, dt) {
   const m = Math.min(best, Math.max(0.05, 4.5 * dt)); D.position.x += nx * m; D.position.z += nz * m;
   if (d.mode === 'fly' && !d.rest) { const vn = d.vx * nx + d.vz * nz; if (vn < 0) { d.vx -= vn * 1.3 * nx; d.vz -= vn * 1.3 * nz; } }
 }
+/* 金網・アルミの柵 (app.js FENCES の mesh・alu、線路ぞいの網など): 当たり (止まる面) が無く、車がすり抜けていた。
+   車の前が柵を横切ったら、塀と同じ穴 (wallcrush の塀の穴、同じ uniform) を開け、くの字に曲がった網の板を飛ばす。ブロック・石の塀は wallcrush.js が崩す。
+   穴は塀の穴と一緒に消える (古い順に 24 まで・やり直しで全部) */
+const HF = { segs: null, px: undefined, pz: 0, n: 0, deb: [], mats: new Map() };
+function hitFenceSegs() {
+  if (HF.segs) return HF.segs; HF.segs = []; if (typeof FENCES === 'undefined') return HF.segs;
+  const fg = (x, z) => groundAt(x, z) + (typeof swLift === 'function' ? swLift(x, z) : 0);
+  for (const f of FENCES) { if (!/^(mesh|alu)$/.test(f.k) || (f.y0 || 0) > 0.2) continue; const h = f.h || 1.2, P = f.p;   /* 塀の上に載せた網 (y0) は塀ごとなので入れない */
+    for (let i = 0; i + 1 < P.length; i++) { const a = P[i], b = P[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.3) continue;
+      HF.segs.push({ a, b, L, tx: (b[0] - a[0]) / L, tz: (b[1] - a[1]) / L, h, k: f.k, base: Math.min(fg(a[0], a[1]), fg(b[0], b[1])), th: 0.1, hf: 1 }); } }
+  return HF.segs;
+}
+function hitFenceMat(sg, x, z) {   /* 柵の Mesh の材質 (網の絵) を写す。穴の shader は付けない (飛ぶ板が穴の所で消えるので) */
+  const F = typeof WC !== 'undefined' && WC.fence; if (!F || !F.meshes) return null; const at = sg.k === 'mesh' ? 0.35 : 0.4;
+  for (const m of F.meshes) { const mt = m.material; if (!mt || Array.isArray(mt) || Math.abs((mt.alphaTest || 0) - at) > 0.01) continue; const g = m.geometry; if (!g.boundingBox) g.computeBoundingBox();
+    const B = g.boundingBox; if (x < B.min.x - 0.5 || x > B.max.x + 0.5 || z < B.min.z - 0.5 || z > B.max.z + 0.5) continue;
+    const pa = g.attributes.position; let ok = false; for (let i = 0; i < pa.count && !ok; i += 3) { const px = (pa.getX(i) + pa.getX(i + 1) + pa.getX(i + 2)) / 3, pz = (pa.getZ(i) + pa.getZ(i + 1) + pa.getZ(i + 2)) / 3; if (Math.abs(px - x) < 3 && Math.abs(pz - z) < 3) ok = true; } if (!ok) continue;
+    let c = HF.mats.get(mt); if (!c) { c = new THREE.MeshStandardMaterial({ map: mt.map, color: mt.color, roughness: mt.roughness, metalness: mt.metalness, transparent: mt.transparent, alphaTest: mt.alphaTest, side: THREE.DoubleSide }); HF.mats.set(mt, c); } return c; }
+  return null;
+}
+function hitFenceStep(dt) {
+  if (typeof S === 'undefined' || typeof WC === 'undefined' || !WC.fence.U) return; const F = WC.fence;
+  for (const d of HF.deb) { if (d.rest) continue; d.t += dt; const D = d.m; d.vy -= 9.8 * dt; D.position.x += d.vx * dt; D.position.y += d.vy * dt; D.position.z += d.vz * dt; D.rotation.x += d.wx * dt; D.rotation.y += d.wy * dt; D.rotation.z += d.wz * dt;
+    const g = groundAt(D.position.x, D.position.z) + 0.08; if (D.position.y < g) { D.position.y = g; if (d.vy < -2.5) { d.vy *= -0.25; d.vx *= 0.5; d.vz *= 0.5; d.wx *= 0.4; d.wy *= 0.4; d.wz *= 0.4; } else { d.rest = 1; D.rotation.x = -Math.PI / 2 + (Math.random() - 0.5) * 0.3; D.rotation.z = 0; } } }
+  for (let i = HF.deb.length - 1; i >= 0; i--) if (!F.B.some(B => B.mesh === HF.deb[i].m)) HF.deb.splice(i, 1);   /* 穴が消えたら (塀の穴と一緒に) 板も消えている */
+  if (HF.px === undefined) { HF.px = S.x; HF.pz = S.z; return; }
+  const dx = S.x - HF.px, dz = S.z - HF.pz; HF.px = S.x; HF.pz = S.z; if (dt < 1e-3) return; const vx = dx / dt, vz = dz / dt, v = Math.hypot(vx, vz); if (v < 2.5 || v > 70) return;
+  const segs = hitFenceSegs(); if (!segs.length) return; const fx = vx / v, fz = vz / v;
+  let fr = 2; try { if (typeof bodyReach === 'function') fr = Math.abs(bodyReach(new THREE.Vector3(fx, 0, fz))) || 2; } catch (e) { }
+  const BB = typeof bodyBox === 'function' ? bodyBox() : null, hw = BB ? BB.hw : 0.9, rx = fz, rz = -fx;
+  for (const q of [[S.x + fx * (fr - 0.2), S.z + fz * (fr - 0.2)], [S.x + fx * fr * 0.5, S.z + fz * fr * 0.5], [S.x + fx * (fr - 0.3) + rx * hw * 0.8, S.z + fz * (fr - 0.3) + rz * hw * 0.8], [S.x + fx * (fr - 0.3) - rx * hw * 0.8, S.z + fz * (fr - 0.3) - rz * hw * 0.8]]) for (const sg of segs) {
+    if (Math.abs(q[0] - sg.a[0]) > sg.L + 2 || Math.abs(q[1] - sg.a[1]) > sg.L + 2) continue;
+    const ex = q[0] - sg.a[0], ez = q[1] - sg.a[1], s = ex * sg.tx + ez * sg.tz; if (s < -0.5 || s > sg.L + 0.5) continue; if (Math.abs(ex * sg.tz - ez * sg.tx) > 0.7) continue;
+    if (Math.abs(S.y - sg.base) > 2.5) continue; const vn = Math.abs(vx * sg.tz - vz * sg.tx); if (vn < 1.8) continue;   /* こするだけなら破らない */
+    const sc = Math.max(0, Math.min(sg.L, s)); if (F.B.some(B => B.sg === sg && Math.abs(B.s - sc) < B.r * 0.8)) continue;
+    hitFenceBreak(sg, sc, vn, vx, vz); return; }
+}
+function hitFenceBreak(sg, s, vn, vx, vz) {
+  const F = WC.fence, U = F.U, cx = sg.a[0] + sg.tx * s, cz = sg.a[1] + sg.tz * s, r = Math.min(2.1, Math.max(1.2, 0.9 + vn * 0.06));
+  if (F.B.length >= WC_FB) { const o = F.B.shift(); if (o.mesh) { scene.remove(o.mesh); o.mesh.geometry.dispose(); } }
+  const B = { sg, s, r, x: cx, z: cz, seed: Math.random() * 100 }; F.B.push(B);
+  F.B.forEach((b, i) => { U.fB.value[i].set(b.x, b.z, b.r, b.sg.base); U.fC.value[i].set(b.sg.tx, b.sg.tz, b.seed, b.sg.th); }); U.fBn.value = F.B.length;
+  const h = Math.min(sg.h, 2.4), w = r * 1.5, mat = hitFenceMat(sg, cx, cz) || new THREE.MeshStandardMaterial({ color: sg.k === 'mesh' ? 0x3f6b4a : 0x4a4038, roughness: 0.6, metalness: 0.3, side: THREE.DoubleSide });
+  const g = new THREE.PlaneGeometry(w, h, 6, 2), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / 0.5, uv.getY(i) * h / 0.5);
+  const nx = sg.tz, nz = -sg.tx, dir = Math.sign(vx * nx + vz * nz) || 1; hitBendGeo(g, 1, 0, 0, -dir, Math.min(0.55, 0.15 + vn * 0.025));   /* 車に押された側へくの字 */
+  const m = new THREE.Mesh(g, mat); m.userData.hf = 1; m.userData.noHit = 1; m.castShadow = true; m.position.set(cx, sg.base + h / 2 + 0.05, cz); m.rotation.y = Math.atan2(-sg.tz, sg.tx); scene.add(m); B.mesh = m;
+  const f = 0.45 + Math.random() * 0.25; HF.deb.push({ m, t: 0, vx: vx * f + nx * dir * 1.2, vz: vz * f + nz * dir * 1.2, vy: 1.6 + vn * 0.12, wx: (Math.random() - 0.5) * 5, wy: (Math.random() - 0.5) * 3, wz: (Math.random() - 0.5) * 5 });
+  if (typeof sndOk === 'function' && sndOk() && typeof SND !== 'undefined' && SND.knock) SND.knock('metal', vn * 1.2, cx, cz);
+  S.v *= vn > 9 ? 0.9 : 0.82; S.jolt = Math.max(S.jolt || 0, Math.min(0.6, vn / 18)); HF.n++; HIT.knocks++;
+  if (typeof hitSpark === 'function' && vn > 6) hitSpark(cx, sg.base + 0.8, cz, vx * 0.3, vz * 0.3, 6 + vn);
+}
+HF.get = hitFenceSegs; window.__hf = HF;   /* テスト: tools 側から柵の区間を見る */
 function hitDebris(dt) {
+  try { hitFenceStep(dt); } catch (e) { if (!HF.err) { HF.err = String(e); console.warn('hit fence', e); } }
   for (const d of HIT.deb) { d.t += dt; const D = d.D;
     if (d.car) { hitCarMove(d, Math.min(dt, 0.05)); if (d.it.taxi) { const c = d.it.taxi; c.x = d.x; c.z = d.z; c.h = d.h; } continue; }
     if (d.glass) { hitGlassMove(d, dt); continue; }
@@ -20416,7 +20506,7 @@ function* hitScanGen() {
       const L1 = A.distanceTo(B), L2 = A.distanceTo(Cc), m1 = Math.min(60, Math.ceil(L1 / 0.35)), m2 = Math.min(60, Math.ceil(L2 / 0.35));
       for (let u = 0; u <= m1; u++) for (let v = 0; v <= m2 - u * m2 / m1 + 1e-6; v++) { const fu = u / m1, fv = v / m2; if (fu + fv > 1.0001) continue;
         Pp.copy(A).addScaledVector(_hV.subVectors(B, A), fu).addScaledVector(_hV2.subVectors(Cc, A), fv);
-        const k = Math.floor(Pp.x / CS) * 100003 + Math.floor(Pp.z / CS); let c = cells.get(k); if (!c) cells.set(k, c = [Pp.x, Pp.z, Pp.y, Pp.y, src, cur]); else { if (c[5] !== cur) c[6] = 1; if (Pp.y < c[2]) c[2] = Pp.y; if (Pp.y > c[3]) c[3] = Pp.y; } } } };
+        const k = Math.floor(Pp.x / CS) * 100003 + Math.floor(Pp.z / CS); let c = cells.get(k); if (!c) cells.set(k, c = [Pp.x, Pp.z, Pp.y, Pp.y, src, cur]); else { if (c[5] !== cur) { c[6] = 1; const Rf = c[7] || (c[7] = c[5] ? [c[5]] : []); if (cur && Rf.length < 6 && !Rf.includes(cur)) Rf.push(cur); }   /* 2つ以上の部品が塗った升目: 全部覚える (当たった時にそれぞれ倒せるか見る) */ if (Pp.y < c[2]) c[2] = Pp.y; if (Pp.y > c[3]) c[3] = Pp.y; } } } };
   /* 部品を集める (地面から 0.6m 未満の低い物と、16m より上の物は入れない) */
   const add = (ref, x0, y0, z0, x1, y1, z1, lin) => { const g = groundAt((x0 + x1) / 2, (z0 + z1) / 2); if (y1 < g + 0.6 || y0 > g + 16) return; P.push({ ref, a: [x0, y0, z0, x1, y1, z1], g, lin }); };
   const linOf = (W, bb) => { const e = W.elements, d = [Math.hypot(e[0], e[1], e[2]) * (bb.max.x - bb.min.x), Math.hypot(e[4], e[5], e[6]) * (bb.max.y - bb.min.y), Math.hypot(e[8], e[9], e[10]) * (bb.max.z - bb.min.z)].sort((a, b) => a - b); return d[1] < 0.8; };   /* 細長い部品 (腕・梁・柱) */
@@ -20483,7 +20573,7 @@ function* hitScanGen() {
   for (const p of P) if (p.big) pieceSolid(p);
   yield;
   for (const [k, c] of cells) { const cx = Math.floor(c[0] / CS), cz = Math.floor(c[1] / CS), g = groundAt(c[0], c[1]); if (c[2] > g + 1.2 || c[3] < g + 0.6) continue;
-    const it = hitAdd({ x: (cx + 0.5) * CS, z: (cz + 0.5) * CS, box: true, hx: CS / 2, hz: CS / 2, ca: 1, sa: 0, y0: c[2], y1: c[3], src: c[4], ref: c[6] ? null : c[5] }); if (it.ref) it.ref.sib.push(it); nCell++; }   /* 2つ以上の部品が塗った升目は倒さない */
+    const it = hitAdd({ x: (cx + 0.5) * CS, z: (cz + 0.5) * CS, box: true, hx: CS / 2, hz: CS / 2, ca: 1, sa: 0, y0: c[2], y1: c[3], src: c[4], ref: c[6] ? null : c[5], refs: c[6] && c[7] && c[7].length ? c[7] : null }); if (it.ref) it.ref.sib.push(it); else if (it.refs) for (const r of it.refs) r.sib.push(it); nCell++; }   /* 2つ以上の部品が塗った升目は倒さない */
   HIT.snapA = null; HIT.scan = { obj: nObj, inst: nInst, pieces: n, auto: nAuto, solid: nSolid, cells: nCell, ms: Math.round(performance.now() - t0) };
 }
 /* なぎ倒せる物: 目印の付いたインスタンスを足元の位置でまとめる・merge の範囲・Object3D・踏切 */
@@ -28772,14 +28862,20 @@ function fltFrost(obj, zMax) {
    赤色灯は左右で交互に光るレンズの材質に替える。文字・ロゴは無い (模型にも無い) */
 function fltAmbHimedic(mdl) {
   const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(Object.assign({}, mdl, { colors: null }), obj, 0xf4f4f1, lampMats);
-  const frost = new THREE.MeshStandardMaterial({ color: 0xdfe1df, roughness: 0.8 }), lens = [fltLens(0x9a0804, 0xff0000), fltLens(0x9a0804, 0xff0000)], tailG = new THREE.MeshStandardMaterial({ color: 0x8a0a06, roughness: 0.2, transparent: true, opacity: 0.9 });
+  const frost = new THREE.MeshStandardMaterial({ color: 0x5d666d, roughness: 0.3, metalness: 0.2 }),   /* 横・後ろの窓: 実車は濃い色のガラス (前は白いすりガラスで車体と同じ色に見え、窓の無い箱に見えた) */ lens = [fltLens(0x9a0804, 0xff0000), fltLens(0x9a0804, 0xff0000)], tailG = new THREE.MeshStandardMaterial({ color: 0x8a0a06, roughness: 0.2, transparent: true, opacity: 0.9 });
   obj.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(obj), cx = (bb.min.x + bb.max.x) / 2, v = new THREE.Vector3();
   obj.traverse(o => { if (!o.isMesh) return; const nm = [].concat(o.material).map(m => m.name || '').join('|');
     if (/Tinned_Glass/.test(nm)) o.material = frost;
-    else if (/Rear_Glass/.test(nm)) o.material = tailG;
+    else if (/Rear_Glass/.test(nm)) o.material = frost;
     else if (/Flashlights/.test(nm)) { o.geometry.computeBoundingBox(); o.geometry.boundingBox.getCenter(v); o.localToWorld(v); o.material = lens[v.x < cx ? 0 : 1]; }
     else for (const m of [].concat(o.material)) if (m.userData.paint || /^body$/i.test(m.name || '')) { m.color.setRGB(0.95, 0.95, 0.94); m.metalness = 0; m.roughness = 0.38; } });
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: 0xff1008, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 })); glow.scale.set(2.6, 1.1, 1); glow.position.set(cx, bb.max.y + 0.05, bb.max.z - (bb.max.z - bb.min.z) * 0.2); obj.add(glow);
+  /* 屋根の前の赤色灯: 実車は屋根の幅いっぱいの長い赤いバー (模型の灯は小さい)。左右の半分ずつを交互に光るレンズに */
+  { const W = (bb.max.x - bb.min.x) * 0.78, ms = []; obj.traverse(o => { if (o.isMesh && [].concat(o.material).some(m => /^body$/i.test(m.name || ''))) ms.push(o); });   /* 車体だけ (屋根の上の金具 Steel に載ると浮いた) */ const rc = new THREE.Raycaster(); let zf = null, y0 = bb.max.y, roofY = -1e9; for (const m of ms) { m.geometry.computeBoundingBox(); roofY = Math.max(roofY, m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld).max.y); }
+    for (let z = bb.max.z; z > bb.min.z + 1; z -= 0.05) { rc.set(new THREE.Vector3(cx, bb.max.y + 1, z), new THREE.Vector3(0, -1, 0)); const h = rc.intersectObjects(ms, false)[0]; if (h && h.point.y > roofY - 0.08) { zf = z - 0.22; y0 = h.point.y; break; } }   /* 屋根の平らな所の前の端 (上から光線) に載せる */
+    if (zf === null) zf = bb.max.z - (bb.max.z - bb.min.z) * 0.3;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(W + 0.04, 0.05, 0.34), new THREE.MeshStandardMaterial({ color: 0x2a2c2e, roughness: 0.6 })); base.position.set(cx, y0 + 0.025, zf); obj.add(base);
+    for (const s of [0, 1]) { const g = new THREE.BoxGeometry(W / 2 - 0.02, 0.13, 0.3), m = new THREE.Mesh(g, lens[s]); m.position.set(cx + (s ? 1 : -1) * W / 4, y0 + 0.115, zf); obj.add(m); } glow.position.set(cx, y0 + 0.2, zf); }
   /* ナンバー: 模型に板が無いので、前のバンパーと後ろの扉の下にゲームの白いナンバーを貼る (車体の面は前後から光線を当てて探す) */
   { const meshes = []; obj.traverse(o => { if (o.isMesh) meshes.push(o); }); const rc = new THREE.Raycaster(), pm = new THREE.MeshStandardMaterial({ map: eihimePlate('white'), roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -2 });
     for (const [y, dir] of [[0.5, -1], [0.72, 1]]) { const py = bb.min.y + y; let hz = null; for (const dx of [-0.15, 0, 0.15]) for (const dy of [-0.07, 0, 0.07]) { rc.set(new THREE.Vector3(cx + dx, py + dy, dir < 0 ? bb.max.z + 1 : bb.min.z - 1), new THREE.Vector3(0, 0, dir)); const h = rc.intersectObjects(meshes, false)[0]; if (h && (hz === null || -dir * (h.point.z - hz) > 0)) hz = h.point.z; } if (hz === null) continue;   /* 板の幅で一番手前の面 (グリルの隙間の奥に貼らない) */
