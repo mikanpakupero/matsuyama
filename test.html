@@ -14046,6 +14046,76 @@ const SND = {
   },
   att(d, ref, far) { if (d >= far) return 0; return Math.min(1, ref / d) ** 1.1 * (1 - (d / far) ** 2); },
   envOn() { return state !== 'menu'; },
+  /* ---- 車種ごとのエンジン (自分の車と一般車で共通) ----
+     cyl 気筒数 (燃える回数 = 回転 / 60 × cyl / 2、two = 2ストロークは × cyl)、idle / red アイドリングと上限の回転、shift 変速する速さ (m/s、1速→2速…)。
+     cvt = 無段変速 (スクーター)、wave 音色、sub 半分の高さの唸り (少ない気筒・V8 のドロドロ)、clat 噴射・バルブのカチカチ、lp0/lpR/lpL こもり具合 (基本・回転・踏み込み)、
+     g 大きさ (バスを 1)、tb ターボ、air エアブレーキ・空気で変速、exb 排気ブレーキ、ex エンジンの位置 (前 +、後ろ -、m)、horn ホーンの2音 */
+  ENGP: {
+    bus: { cyl: 6, idle: 620, red: 2400, shift: [4.7, 8.9, 11.7, 16.4, 21.7], wave: 'diesel', sub: 0.55, clat: 1, lp0: 200, lpR: 700, lpL: 900, g: 1, tb: 1, air: 1, exb: 1, ex: -4.8, horn: [330, 415] },
+    deco: { cyl: 8, idle: 600, red: 2400, shift: [4.2, 8, 12, 17, 23], wave: 'diesel', sub: 0.7, clat: 1, lp0: 220, lpR: 750, lpL: 950, g: 1.2, tb: 1, air: 1, exb: 1, ex: 3, horn: [300, 378] },
+    truck: { cyl: 4, idle: 700, red: 3000, shift: [3.5, 7, 11, 16, 22], wave: 'diesel', sub: 0.4, clat: 1.3, lp0: 260, lpR: 900, lpL: 900, g: 0.85, tb: 0.6, air: 0.6, exb: 1, ex: 1.2, horn: [350, 440] },
+    van: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 1, lp0: 300, lpR: 1000, lpL: 800, g: 0.65, tb: 0.5, ex: 1.6, horn: [400, 500] },
+    ambulance: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 0.9, lp0: 300, lpR: 1000, lpL: 800, g: 0.7, tb: 0.5, ex: 1.6, horn: [400, 500] },
+    kei: { cyl: 3, idle: 850, red: 6500, shift: [4, 8, 13, 19], wave: 'buzz', sub: 0.5, clat: 0.25, lp0: 600, lpR: 1600, lpL: 900, g: 0.7, ex: 0.3, horn: [500, 630] },
+    sedan: { cyl: 4, idle: 700, red: 6000, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.15, clat: 0.1, lp0: 350, lpR: 1300, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] },
+    suv: { cyl: 4, idle: 700, red: 5800, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.2, clat: 0.12, lp0: 320, lpR: 1200, lpL: 800, g: 0.6, ex: 1.6, horn: [410, 515] },
+    crown: { cyl: 6, idle: 650, red: 6200, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.08, clat: 0.05, lp0: 330, lpR: 1200, lpL: 700, g: 0.48, ex: 1.7, horn: [415, 520] },
+    taxi: { cyl: 4, idle: 750, red: 5000, shift: [4, 8.5, 14, 21], wave: 'lpg', sub: 0.3, clat: 0.45, lp0: 300, lpR: 1000, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] },
+    minivan: { cyl: 4, idle: 650, red: 6000, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.1, clat: 0.05, lp0: 300, lpR: 900, lpL: 600, g: 0.38, ex: 1.6, horn: [420, 520] },
+    lux: { cyl: 12, idle: 600, red: 5500, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.02, clat: 0, lp0: 250, lpR: 700, lpL: 500, g: 0.26, ex: 1.8, horn: [440, 554] },
+    police: { cyl: 6, idle: 750, red: 7000, shift: [6, 12, 19, 27, 35, 43], wave: 'sport', sub: 0.25, clat: 0.08, lp0: 450, lpR: 2200, lpL: 1500, g: 0.8, ex: 1.6, horn: [420, 520] },
+    scooter2: { cyl: 1, two: 1, idle: 1600, red: 9000, cvt: 15, wave: 'ring', sub: 0.1, clat: 0.4, lp0: 900, lpR: 3000, lpL: 1200, g: 0.5, ex: -0.3, horn: [520, 650] },
+    scooter4: { cyl: 1, idle: 1400, red: 8000, cvt: 15, wave: 'putt', sub: 0.5, clat: 0.3, lp0: 500, lpR: 1500, lpL: 900, g: 0.45, ex: -0.3, horn: [520, 650] },
+    tank: { cyl: 12, idle: 600, red: 2600, shift: [2, 4, 7, 10, 14], wave: 'diesel', sub: 0.7, clat: 1.4, lp0: 150, lpR: 500, lpL: 700, g: 1.3, tb: 1, ex: -2.5, horn: [300, 378] },
+    heli: { rotor: 1, cyl: 2, idle: 600, red: 700, cvt: 30, wave: 'thump', sub: 0.6, clat: 0, lp0: 300, lpR: 400, lpL: 600, g: 1.1, tb: 1.5, ex: 0, horn: [420, 520] },
+  },
+  /* 車の種類の名前 (一般車の kind、車種のモデル名、メニューの「車をえらぶ」の名前) → 設定表の名前 */
+  engKey(kind, model) {
+    const k = String(kind || '') + ' ' + String(model || '');
+    if (/heli|ヘリ/.test(k)) return 'heli'; if (/tank|戦車/.test(k)) return 'tank';
+    if (/scooter4|cub/.test(k)) return 'scooter4'; if (/scooter|moped|bike_m|原付/.test(k)) return 'scooter2';
+    if (/police|patrol|パトカー/.test(k)) return 'police'; if (/century|royal|lux/.test(k)) return 'lux'; if (/alphard|minivan|noah|voxy/.test(k)) return 'minivan';
+    if (/ambulance|himedic/.test(k)) return 'ambulance'; if (/bus_route|^bus\b|ergamio/.test(k)) return 'bus'; if (/^truck\b|deco/.test(k) && !/_/.test(String(kind))) return 'deco';
+    if (/truck_|toyoace|dutro|elf|canter/.test(k)) return 'truck'; if (/kei|carry|keitruck/.test(k)) return 'kei'; if (/taxi/.test(k)) return 'taxi';
+    if (/hiace|minibus|coaster|van/.test(k)) return 'van'; if (/crown/.test(k)) return 'crown'; if (/suv/.test(k)) return 'suv';
+    return 'sedan';
+  },
+  /* 音色: 倍音の並び (k 番目の倍音の大きさ) */
+  engWaves: {},
+  engWave(name) {
+    if (this.engWaves[name]) return this.engWaves[name]; const N = 32, re = new Float32Array(N), im = new Float32Array(N);
+    for (let k = 1; k < N; k++) { let a;
+      if (name === 'diesel') { a = (k % 3 === 0 ? 1.3 : 1) / Math.pow(k, 0.9); re[k] = k % 2 ? 0.15 / k : 0; }
+      else if (name === 'buzz') a = (k % 2 ? 1 : 0.55) / Math.pow(k, 0.8);   /* 3気筒のブーンという荒さ */
+      else if (name === 'smooth') a = 1 / Math.pow(k, 1.7);   /* 4・6・12気筒の滑らかなうなり */
+      else if (name === 'lpg') a = (k % 2 ? 1 : 0.8) / Math.pow(k, 1.2);   /* LPG のタクシー: 少しごろついたアイドリング */
+      else if (name === 'sport') a = (k % 4 === 0 ? 1.6 : 1) / Math.pow(k, 1.0);   /* 回すと乾いた高い音 */
+      else if (name === 'ring') a = 1 / Math.pow(k, 0.6);   /* 2ストロークの「リンリン」 */
+      else if (name === 'putt') a = (k === 2 ? 1.4 : 1) / Math.pow(k, 1.1);   /* 単気筒4ストロークの「トコトコ」 */
+      else if (name === 'thump') a = (k < 4 ? 1 : 0.6) / Math.pow(k, 0.7);   /* ヘリの羽根の「バタバタ」 */
+      else a = 1 / k;
+      im[k] = a; }
+    return this.engWaves[name] = this.C.createPeriodicWave(re, im);
+  },
+  /* 回転数: 速さと踏み込みから。ギアごとに回転は速さに比例 (上限回転の 8 割で次の速さ shift に届く)。軽く踏むと早めに上げ、強く踏むと引っ張る。上げた瞬間は回転が落ちる。
+     止まっているとアイドリング。1速の発進ではトルコンのすべりで回転が先に上がる。無段変速 (cvt) は速さとともに上がって一定 */
+  engRpm(st, P, sp, thr, dt) {
+    st.g = st.g || 0; st.rpm = st.rpm || P.idle; let target; const top = P.idle + (P.red - P.idle) * 0.8;
+    if (P.cvt) target = P.idle + (P.red * 0.72 - P.idle) * Math.pow(Math.min(1, sp / P.cvt), 0.5) * (0.6 + 0.4 * thr) + thr * (P.red - P.idle) * 0.12;
+    else {
+      const S2 = P.shift, n = S2.length; let g = Math.min(st.g, n);
+      const s1 = gg => gg < n ? S2[gg] : S2[n - 1] * S2[n - 1] / (S2[n - 2] || S2[n - 1] * 0.8);   /* 最上段は前の比を伸ばす */
+      if (g < n && sp > s1(g) * (0.55 + 0.45 * thr)) g++;
+      else if (g > 0 && sp < s1(g - 1) * (0.32 + 0.28 * thr)) g--;
+      if (g !== st.g) { st.up = g > st.g; st.g = g; st.shiftT = 0.25; }
+      target = top * sp / s1(g);
+      if (g === 0) target = Math.max(target, P.idle + thr * (top - P.idle) * 0.35 * Math.max(0, 1 - sp / s1(0)));
+    }
+    target = Math.max(P.idle, Math.min(P.red, isFinite(target) ? target : P.idle));
+    st.shiftT = Math.max(0, (st.shiftT || 0) - dt);
+    st.rpm += (target - st.rpm) * Math.min(1, dt * (target < st.rpm - 100 ? 14 : 6));
+    return st.rpm;
+  },
   /* ---- 自分のバス (6気筒ディーゼル・6速AT) ---- */
   eng: null, carT: 0,
   engine(v, thr) {
@@ -14056,7 +14126,7 @@ const SND = {
       const re = new Float32Array(24), im = new Float32Array(24); for (let k = 1; k < 24; k++) { im[k] = (k % 3 === 0 ? 1.3 : 1) / Math.pow(k, 0.9); re[k] = k % 2 ? 0.15 / k : 0; }
       const wave = C.createPeriodicWave(re, im);
       E.o1 = this.o('sine', 30); E.o1.setPeriodicWave(wave); E.o2 = this.o('sawtooth', 15); E.o3 = this.o('triangle', 60);
-      E.lp = this.f('lowpass', 500, 1.2); E.g = this.g(0); const g2 = this.g(0.55), g3 = this.g(0.12);
+      E.lp = this.f('lowpass', 500, 1.2); E.g = this.g(0); const g2 = E.g2 = this.g(0.55), g3 = E.g3 = this.g(0.12);
       E.o1.connect(E.lp); E.o2.connect(g2); g2.connect(E.lp); E.o3.connect(g3); g3.connect(E.lp);
       /* 噴射のカラカラ音: 帯域ノイズを燃焼の周期で揺らす */
       E.cn = this.nz(this.white); E.cbp = this.f('bandpass', 2200, 1.4); E.cam = this.g(0.5); E.cg = this.g(0.5); E.cn.connect(E.cbp); E.cbp.connect(E.cam); E.cam.connect(E.cg); E.cg.connect(E.lp);
@@ -14109,11 +14179,18 @@ const SND = {
     const E = this.eng, dt = Math.min(0.05, Math.max(0.001, (t - (E.lt || t)) || 0.016)); E.lt = t;
     const sp = Math.abs(v);
     /* 物理 (physics) が回転数・ギアを出していればそれを使う: S.rpm 0.3 (アイドリング)〜1、S.gear 0〜5、S.shiftT 変速中 */
-    const ext = typeof S.rpm === 'number' && isFinite(S.rpm);
+    /* いま運転している車の種類 (メニューの「車をえらぶ」)。バスと最強号は物理の回転数 (S.rpmR)、ほかの車は設定表の変速で回転を出す */
+    const vk = typeof VEH !== 'undefined' && VEH.on ? VEH.kind : 'bus', vm = typeof VEH_CARS !== 'undefined' && VEH_CARS[vk] ? VEH_CARS[vk].model : '';
+    const pk = vk === 'bus' ? 'bus' : vk === 'truck' ? 'deco' : this.engKey(vk, vm), P = this.ENGP[pk] || this.ENGP.bus;
+    if (E.pk !== pk) { E.pk = pk; E.P = P; E.o1.setPeriodicWave(this.engWave(P.wave)); E.g2.gain.value = P.sub; E.g3.gain.value = P.wave === 'diesel' ? 0.12 : 0.06; E.st = {};
+      E.hn1.frequency.value = P.horn[0]; E.hn2.frequency.value = P.horn[1]; E.hn3.frequency.value = P.horn[0] * 1.004; E.hn4.frequency.value = P.horn[1] * 1.004; this.count('engine_' + pk); }
+    const ext = (pk === 'bus' || pk === 'deco') && typeof S.rpm === 'number' && isFinite(S.rpm);
     const R = [0, 5.2, 3.0, 2.0, 1.45, 1.0, 0.76], K = 98;   /* ギア比 × 最終減速 (m/s → rpm) */
     let target;
     if (ext) { const gr = (S.gear | 0) + 1; target = typeof S.rpmR === 'number' && isFinite(S.rpmR) ? S.rpmR : S.rpm > 50 ? S.rpm : (sp < 0.2 && !thr ? 620 : 620 + Math.max(0, (S.rpm - 0.3) / 0.7) * 1650);   /* 物理の回転数 S.rpmR (rpm、トルコンのすべりと変速で落ちる回転まで入っている) をそのまま使う。無ければ S.rpm (0.3〜1) から戻す */
       if (gr !== E.gear) { if (gr > E.gear) this.shiftPuff(); E.gear = gr; } E.shiftT = S.shiftT > 0 ? 0.45 : 0; }
+    else if (pk !== 'bus') { const th = typeof S.thr === 'number' && isFinite(S.thr) ? Math.max(0, Math.min(1, S.thr)) : thr ? 1 : 0;
+      target = this.engRpm(E.st, P, sp, th, dt); const gr = (E.st.g | 0) + 1; if (gr !== E.gear) { if (gr > E.gear && P.air) this.shiftPuff(); E.gear = gr; } E.shiftT = E.st.shiftT > 0 ? 0.3 : 0; }
     else {
       if (E.shiftT > 0) E.shiftT -= dt;
       const wheel = sp * K * R[E.gear];
@@ -14125,21 +14202,21 @@ const SND = {
       if (E.shiftT > 0.2) target *= 0.82;
       if (v < -0.2) target = 650 + sp * 260 + (thr ? 0 : 0);
     }
-    target = Math.min(2500, Math.max(600, target));
+    target = Math.min(P.red + 100, Math.max(P.idle - 30, isFinite(target) ? target : P.idle));
     E.rpm += (target - E.rpm) * Math.min(1, dt * (typeof S.rpmR === 'number' ? 25 : target < E.rpm - 150 ? 14 : 5));   /* S.rpmR は物理側で滑らかなので、ほぼそのまま追う */   /* 変速で回転が落ちるときは速く追う */
     const wantLoad = (thr && !(E.shiftT > 0.2) ? 1 : 0) + (S.braking ? 0 : 0); E.load += (wantLoad - E.load) * Math.min(1, dt * (wantLoad > E.load ? 5 : 3));
-    E.spool += ((E.load * Math.min(1, (E.rpm - 900) / 1300)) - E.spool) * Math.min(1, dt * (E.load > 0.5 ? 1.2 : 2.5));
-    const fire = E.rpm / 60 * 3 * (window.__engK || 1), r01 = (E.rpm - 600) / 1900;   /* 6気筒4サイクル: 1回転で3回燃える */
+    E.spool += ((E.load * Math.min(1, (E.rpm - P.idle - 300) / ((P.red - P.idle) * 0.7))) - E.spool) * Math.min(1, dt * (E.load > 0.5 ? 1.2 : 2.5));
+    const fire = Math.max(5, E.rpm / 60 * (P.two ? P.cyl : P.cyl / 2)) * (P.rotor ? 0.6 : 1), r01 = Math.max(0, Math.min(1, (E.rpm - P.idle) / (P.red - P.idle)));   /* 4ストロークは2回転で全部の気筒が1回ずつ燃える (6気筒なら1回転で3回) */
     E.o1.frequency.setTargetAtTime(fire, t, 0.03); E.o2.frequency.setTargetAtTime(fire / 2 * 1.004, t, 0.03); E.o3.frequency.setTargetAtTime(fire * 2.01, t, 0.03); E.cmod.frequency.setTargetAtTime(fire, t, 0.03);
-    E.lp.frequency.setTargetAtTime(200 + r01 * 700 + E.load * 900, t, 0.06);
+    E.lp.frequency.setTargetAtTime(P.lp0 + r01 * P.lpR + E.load * P.lpL, t, 0.06);
     /* エンジンの位置 (後ろの車軸の後ろ 約4.8m): 外からは後ろから聞こえ、運転席 (camMode 2) では遠くこもる */
-    const inCab = camMode === 2, fx = Math.sin(S.h), fz = Math.cos(S.h), ER = this.rel(S.x - fx * 4.8, S.z - fz * 4.8);
+    const inCab = camMode === 2, fx = Math.sin(S.h), fz = Math.cos(S.h), ER = this.rel(S.x + fx * P.ex, S.z + fz * P.ex);   /* エンジンの位置 (バスは後ろ、乗用車は前) */
     E.ep.pan && E.ep.pan.setTargetAtTime(inCab ? ER.pan * 0.15 : ER.pan, t, 0.05);
-    E.ed.gain.setTargetAtTime(inCab ? 0.6 : Math.min(1.25, 9 / ER.d), t, 0.1); E.cab.frequency.setTargetAtTime(inCab ? 650 + E.load * 400 : Math.max(2500, 12000 - ER.d * 120), t, 0.1);
-    E.g.gain.setTargetAtTime(0.025 + r01 * 0.1 + E.load * 0.12, t, 0.08);   /* アイドリングはかすかに。踏んだときと回したときだけ太く鳴る */
-    E.cg.gain.setTargetAtTime(0.08 + E.load * 0.4, t, 0.1);
-    E.tb.frequency.setTargetAtTime(1800 + E.spool * 4200, t, 0.15); E.tb2.frequency.setTargetAtTime((1800 + E.spool * 4200) * 2.03, t, 0.15); E.tbg.gain.setTargetAtTime(E.spool * 0.016, t, E.load > 0.5 ? 0.15 : 0.6);   /* 抜けるときはゆっくり回転が下がる */
-    if (E.pload > 0.8 && E.load < 0.4 && E.spool > 0.5) this.puff(0.05, 3500, 0.25);   /* アクセルを戻したときのプシュッ */
+    E.ed.gain.setTargetAtTime(inCab ? (P.ex < 0 ? 0.6 : 0.75) : Math.min(1.25, 9 / Math.max(1, ER.d)), t, 0.1); E.cab.frequency.setTargetAtTime(inCab ? (P.ex < 0 ? 650 : 900) + E.load * 400 : Math.max(2500, 12000 - ER.d * 120), t, 0.1);
+    E.g.gain.setTargetAtTime((0.025 + r01 * 0.1 + E.load * 0.12) * P.g, t, 0.08);   /* アイドリングはかすかに。踏んだときと回したときだけ太く鳴る */
+    E.cg.gain.setTargetAtTime((0.08 + E.load * 0.4) * P.clat, t, 0.1);
+    E.tb.frequency.setTargetAtTime(1800 + E.spool * 4200, t, 0.15); E.tb2.frequency.setTargetAtTime((1800 + E.spool * 4200) * 2.03, t, 0.15); E.tbg.gain.setTargetAtTime(E.spool * 0.016 * (P.tb || 0) + (P.rotor ? 0.012 : 0), t, E.load > 0.5 ? 0.15 : 0.6);   /* 抜けるときはゆっくり回転が下がる */
+    if (P.tb && E.pload > 0.8 && E.load < 0.4 && E.spool > 0.5) this.puff(0.05, 3500, 0.25);   /* アクセルを戻したときのプシュッ */
     E.pload = E.load;
     E.rlp.frequency.setTargetAtTime(180 + sp * 22, t, 0.2); E.rg.gain.setTargetAtTime(Math.min(1, Math.max(0, (sp - 8) / 22)) * 0.08 * (inCab ? 0.8 : 1), t, 0.3);   /* 路面のゴーは 30km/h 位から */
     E.tbp.frequency.setTargetAtTime(380 + sp * 32, t, 0.2); E.tng.gain.setTargetAtTime(Math.min(1, Math.max(0, (sp - 5.5) / 20)) * 0.035, t, 0.3);   /* タイヤの唸り: 20km/h 位から速さで高く */
@@ -14157,7 +14234,7 @@ const SND = {
       if (sp > 2 && jerk > 0.035 && E.bumpT <= 0) { this.bump(Math.min(1, jerk * 8) * Math.min(1, sp / 12)); E.bumpT = 0.22; } E.pdh = dh; } E.pgy = gy;
     /* 止まったときのエアブレーキ「プシュー」 */
     if (sp > 2) E.moved = true;
-    if (E.moved && sp < 0.15) { E.moved = false; this.airBrake(0.11, 0); E.air -= 0.05; }
+    if (E.moved && sp < 0.15) { E.moved = false; if (P.air) { this.airBrake(0.11 * P.air, 0); E.air -= 0.05; } }   /* エアブレーキはバス・トラックだけ */
     /* ウインカー: S.blink (-1 左 / 0 / 1 右) があればそれ、なければ低い速度でハンドルを切ったら出す */
     let want = typeof S.blink === 'number' ? S.blink : 0; const hz = !!S.hazard;
     if (typeof S.blink !== 'number') { if (Math.abs(S.steer || 0) > 0.45 && sp < 9 && sp > 0.5) { E.blinkHold = 1.4; E.blinkSide = Math.sign(S.steer); } else E.blinkHold -= dt; want = E.blinkHold > 0 ? E.blinkSide : 0; }
@@ -14166,7 +14243,7 @@ const SND = {
     E.blink = want;
     /* 後退 (S.rev): バックの警報音「ピー、ピー」(声なし) */
     if (S.rev) { E.revT = (E.revT || 0) - dt; if (E.revT <= 0) { E.revT = 0.9; this.revBeep(); } } else E.revT = 0;
-    this.busStop(E, sp, thr, dt);
+    if (pk === 'bus') this.busStop(E, sp, thr, dt);   /* 扉・チャイムは路線バスだけ */
     this.carBus.gain.setTargetAtTime(1, t, 0.05);
   },
   /* 路線バスらしさ: 停留所 (G.bus) で止まると扉が開き、しばらくすると (またはアクセルで) 閉まる。発車すると車内のチャイム (声なし)、次の停留所までの間にときどき降車ボタンの「ピンポーン」 */
@@ -14207,25 +14284,26 @@ const SND = {
   },
   /* 路線バスの車体まわり: 排気ブレーキ・リターダー・ブレーキを離したときのエア・コンプレッサー・ニーリング・ホーン */
   busBody(E, sp, thr, dt, inCab) {
-    const t = this.C.currentTime, fire = E.rpm / 60 * 3;
+    const t = this.C.currentTime, P = E.P || this.ENGP.bus, fire = E.rpm / 60 * (P.two ? P.cyl : P.cyl / 2), isBus = E.pk === 'bus' || !E.pk;
     /* 排気ブレーキ: スイッチ (S.exBrake、無ければ入っている扱い) が入っていて、アクセルを離して 20km/h 以上・回転 1000 以上 */
     const exOn = typeof S.retard === 'number' ? Math.max(0, Math.min(1, S.retard)) : ((S.exBrake === undefined ? true : !!S.exBrake) && !thr && !S.rev && sp > 5.5 && E.rpm > 1000 ? 1 : 0);   /* 物理の S.retard (排気ブレーキの効いている強さ 0〜1) があればそれ */
     E.exb = (E.exb || 0) + (exOn - (E.exb || 0)) * Math.min(1, dt * (exOn > E.exb ? 4 : 6));
     E.xmod.frequency.setTargetAtTime(fire / 2, t, 0.05); E.xlp.frequency.setTargetAtTime(220 + (E.rpm - 1000) * 0.15, t, 0.1);
-    E.xg.gain.setTargetAtTime(E.exb * Math.min(1, (E.rpm - 800) / 900) * 0.07, t, 0.08);
+    E.xg.gain.setTargetAtTime(P.exb ? E.exb * Math.min(1, (E.rpm - 800) / 900) * 0.07 : 0, t, 0.08);   /* 排気ブレーキはディーゼルの大型車だけ */
     const rtd = 0;   /* S.retard は排気ブレーキの強さとして使うので、別のリターダーの唸りは鳴らさない */
     E.rt.frequency.setTargetAtTime(30 + sp * 9, t, 0.1); E.rtf.frequency.setTargetAtTime(200 + sp * 25, t, 0.1); E.rtg.gain.setTargetAtTime(rtd * Math.min(1, sp / 10) * 0.025, t, 0.15);
     /* マンホールのふた (物理の S.bumpN が増えたら) の小さい「コトン」 */
     if (typeof S.bumpN === 'number') { if (E.pbump !== undefined && S.bumpN > E.pbump) { this.bump(0.12 + 0.3 * Math.min(1, +S.bumpK || 0.5)); this.count('manhole'); } E.pbump = S.bumpN; }
     /* ブレーキを離したとき (止まっている・ゆっくりのとき) の「プシュッ」 */
     const bOn = typeof S.brk === 'number' ? S.brk > 0.02 : S.brakeLamp !== undefined ? !!S.brakeLamp : !!S.braking;   /* ペダル (S.brk) を離したときだけ。扉のインターロックでブレーキ圧 (S.bp) やランプが変わっても鳴らさない */
-    if (E.pbOn && !bOn && sp < 4) { this.puff(0.05, 2600, 0.4); this.count('brakeRelease'); E.air -= 0.02; }
+    if (P.air && E.pbOn && !bOn && sp < 4) { this.puff(0.05, 2600, 0.4); this.count('brakeRelease'); E.air -= 0.02; }
     E.pbOn = bOn;
     /* ニーリング: S.kneel (無ければ停留所で扉が開いている間) */
-    const kn = S.kneel !== undefined ? !!S.kneel : !!(E.door && sp < 0.1);
+    const kn = isBus && (S.kneel !== undefined ? !!S.kneel : !!(E.door && sp < 0.1));   /* ニーリングは路線バスだけ */
     if (kn !== !!E.kneel) { E.kneel = kn; this.kneelAir(kn); E.air -= kn ? 0.06 : 0.1; }
     /* エアの残り: 減ったらコンプレッサーが「ドドドド」と回り、たまったら調圧弁が「プシューッ」 */
     E.air = Math.max(0, E.air);
+    if (!P.air) { E.air = 1; E.cpOn = false; }   /* エアのない車 (乗用車など) はコンプレッサーも無い */
     if (!E.cpOn && E.air < 0.82) E.cpOn = true;
     if (E.cpOn) { E.air += dt * 0.012 * (0.5 + E.rpm / 1800); if (E.air >= 1) { E.air = 1; E.cpOn = false; this.unloader(); } }
     E.cpmod.frequency.setTargetAtTime(E.rpm / 60 * 0.55, t, 0.1); E.cpg.gain.setTargetAtTime(E.cpOn ? (inCab ? 0.05 : 0.035) : 0, t, 0.3);
@@ -14534,12 +14612,13 @@ const SND = {
   stats() {
     const E = this.eng, A = this.amb, r = x => +(+x).toFixed(4);
     return { ctx: this.C ? this.C.state : 'none', live: this.live, shots: this.shots, dropped: this.dropped, rmsDb: this.rms(), vol: this.vol, state,
-      eng: E ? { rpm: Math.round(E.rpm), gear: E.gear, load: r(E.load), gain: r(E.g.gain.value), tire: r(E.sg.gain.value), tireHi: r(E.sg2.gain.value), scrub: r(E.scg.gain.value), road: r(E.rg.gain.value), turbo: r(E.tbg.gain.value), blink: E.blink, car: r(this.carBus.gain.value), exb: r(E.xg.gain.value), comp: r(E.cpg.gain.value), air: r(E.air), horn: r(E.hg.gain.value), hornVerb: r(E.hsend.gain.value), hornEcho: r(E.hdsend.gain.value), hornDelay: r(E.hdel.delayTime.value), tread: r(E.tng.gain.value), engDist: r(E.ed.gain.value), engCut: Math.round(E.cab.frequency.value), engPan: E.ep.pan ? r(E.ep.pan.value) : 0 } : null,
+      eng: E ? { prof: E.pk, rpm: Math.round(E.rpm), gear: E.gear, load: r(E.load), gain: r(E.g.gain.value), tire: r(E.sg.gain.value), tireHi: r(E.sg2.gain.value), scrub: r(E.scg.gain.value), road: r(E.rg.gain.value), turbo: r(E.tbg.gain.value), blink: E.blink, car: r(this.carBus.gain.value), exb: r(E.xg.gain.value), comp: r(E.cpg.gain.value), air: r(E.air), horn: r(E.hg.gain.value), hornVerb: r(E.hsend.gain.value), hornEcho: r(E.hdsend.gain.value), hornDelay: r(E.hdel.delayTime.value), tread: r(E.tng.gain.value), engDist: r(E.ed.gain.value), engCut: Math.round(E.cab.frequency.value), engPan: E.ep.pan ? r(E.ep.pan.value) : 0 } : null,
       traffic: this.tv ? this.tv.filter(v => v.car).map(v => ({ d: Math.round(Math.hypot(v.car.x - this.lis.x, v.car.z - this.lis.z)), f: Math.round(v.o.frequency.value), g: r(v.eg.gain.value + v.ng.gain.value), pan: v.p.pan ? r(v.p.pan.value) : 0 })) : [],
       amb: A ? { hum: r(A.humG.gain.value), far: r(A.farG.gain.value), wind: r(A.windG.gain.value), crowd: r(A.crowdG.gain.value), bugs: r(A.bugG.gain.value), crowdBuf: !!A.crowd } : null, place: { crowd: r(this.place.crowd), quiet: r(this.place.quiet), urban: r(this.place.urban) }, signal: this.sigNow || '', wx: this.wx ? { rain: r(this.wx.g.gain.value), roof: r(this.wx.rg.gain.value), wetBus: r(this.wx.sg.gain.value), wetCars: r(this.wx.tg.gain.value) } : null, ev: this.ev };
   },
 };
 window.__snd = SND;
+SND._veh = k => { if (typeof vehSet === 'function') vehSet(k); };   /* 確かめ用: 運転する車を切り替える (tools/engcheck.js) */
 /* 音の設定: メニューの「設定」の行に音量 (全体・効果音・環境音) を足す。運転中は左上にミュートのボタン (M キーでも) */
 (() => {
   const ctxStart = () => { try { audio.start(); if (audio.ctx) { SND.init(audio.ctx); audio.ctx.resume?.(); } } catch (e) {} };
@@ -15922,7 +16001,7 @@ const CITY = {
     const t = this.t, L = SND.lis;
     if (!this.tv) this.tv = SND.keep(() => { const V = []; for (let i = 0; i < this.VO; i++) {
       const v = { car: null, o: SND.o('sawtooth', 50), o2: SND.o('square', 25), lp: SND.f('lowpass', 400, 1), eg: SND.g(0), n: SND.nz(SND.pink), bp: SND.f('bandpass', 700, 0.7), ng: SND.g(0), w: SND.nz(SND.white), wbp: SND.f('bandpass', 3000, 0.6), wg: SND.g(0), air: SND.f('lowpass', 12000, 0.5), p: SND.pan(0) };
-      const h = SND.g(0.4); v.o.connect(v.lp); v.o2.connect(h); h.connect(v.lp); v.lp.connect(v.eg); v.eg.connect(v.air); v.n.connect(v.bp); v.bp.connect(v.ng); v.ng.connect(v.air); v.w.connect(v.wbp); v.wbp.connect(v.wg); v.wg.connect(v.air); v.air.connect(v.p); v.p.connect(this.bus);
+      const h = v.h = SND.g(0.4); v.o.connect(v.lp); v.o2.connect(h); h.connect(v.lp); v.lp.connect(v.eg); v.eg.connect(v.air); v.n.connect(v.bp); v.bp.connect(v.ng); v.ng.connect(v.air); v.w.connect(v.wbp); v.wbp.connect(v.wg); v.wg.connect(v.air); v.air.connect(v.p); v.p.connect(this.bus);
       v.o.start(); v.o2.start(); v.n.start(); v.w.start(); V.push(v); } return V; });
     const cand = [];
     for (const c of traffic) { if (c.parked || c.fly || !c.obj) continue; const d = Math.hypot(c.x - L.x, c.z - L.z); if (d < 90) cand.push([d - Math.min(20, (c.v || 0) * 1.5), c]); }   /* 走っている車を少し優先 */
@@ -15935,14 +16014,18 @@ const CITY = {
       const sp = Math.max(0, c.v || 0), vx = Math.sin(c.h) * sp, vz = Math.cos(c.h) * sp, R = this.R(c.x, c.z, 7, 90, vx, vz);
       const heavy = c.bus || c.heavy || /truck|bus/.test(c.kind || ''), kei = /^kei/.test(c.kind || '');
       const acc = (sp - (c._pv ?? sp)) / Math.max(dt, 1e-3); c._pv = sp; c._acc = this.sm(c._acc || 0, acc, Math.min(1, dt * 4));
-      const gs = heavy ? 5 : 7.5, gear = Math.min(4, Math.floor(sp / gs)), rpm = sp < 0.3 ? 0 : 0.25 + (sp - gear * gs) / gs * 0.75, load = c._acc > 0.4 ? 1 : c._acc < -0.4 ? 0.2 : 0.5;
-      const f0 = (heavy ? 30 : kei ? 62 : 48) + rpm * (heavy ? 38 : kei ? 120 : 85);
-      v.o.frequency.setTargetAtTime(f0 * R.dop, t, 0.1); v.o2.frequency.setTargetAtTime(f0 * 0.5 * R.dop, t, 0.1); v.lp.frequency.setTargetAtTime((180 + rpm * 450 + load * 250) * R.dop, t, 0.1);
+      /* 車種ごとのエンジン (sound.js の SND.ENGP): 軽は3気筒のブーン、セダンは滑らか、トラック・救急車はディーゼル、高級車はほとんど聞こえない、など。回転は速さと加速から、変速つき */
+      const ek = c._ek || (c._ek = SND.engKey(c.kind, c.model)), P = SND.ENGP[ek] || SND.ENGP.sedan;
+      if (v.pk !== ek) { v.pk = ek; v.o.setPeriodicWave(SND.engWave(P.wave)); v.h.gain.value = Math.min(0.6, P.sub * 0.8); }
+      const load = c._acc > 0.4 ? 1 : c._acc < -0.4 ? 0.2 : 0.5, thr = sp < 0.3 ? 0 : c._acc > 0.4 ? 1 : c._acc < -0.4 ? 0 : 0.3;   /* 止まっているときはアイドリング */
+      const rpmR = SND.engRpm(c._es || (c._es = {}), P, sp, thr, dt), rpm = Math.max(0, Math.min(1, (rpmR - P.idle) / (P.red - P.idle)));
+      const f0 = Math.max(5, rpmR / 60 * (P.two ? P.cyl : P.cyl / 2)) * (P.rotor ? 0.6 : 1);
+      v.o.frequency.setTargetAtTime(f0 * R.dop, t, 0.1); v.o2.frequency.setTargetAtTime(f0 * 0.5 * R.dop, t, 0.1); v.lp.frequency.setTargetAtTime((P.lp0 * 0.8 + rpm * P.lpR * 0.5 + load * P.lpL * 0.3) * R.dop, t, 0.1);
       v.bp.frequency.setTargetAtTime((300 + sp * 40) * R.dop, t, 0.15); v.wbp.frequency.setTargetAtTime((2200 + sp * 90) * R.dop, t, 0.15);
       v.air.frequency.setTargetAtTime(R.lp, t, 0.1); v.p.pan && v.p.pan.setTargetAtTime(R.pan, t, 0.05);
       /* アイドリング (止まっている車) は 15m 以内でごく小さく。走ると回転と加速の強さで大きくなる */
-      const idle = sp < 0.3 ? Math.max(0, 1 - R.d / 15) * (heavy ? 0.012 : 0.005) : 0;
-      v.eg.gain.setTargetAtTime((sp < 0.3 ? idle : R.a * (heavy ? 0.045 : 0.022) * (0.45 + rpm * 0.4 + load * 0.4)) * low, t, 0.12);
+      const idle = sp < 0.3 ? Math.max(0, 1 - R.d / 15) * 0.01 * P.g : 0;
+      v.eg.gain.setTargetAtTime((sp < 0.3 ? idle : R.a * 0.04 * P.g * (0.45 + rpm * 0.4 + load * 0.4)) * low, t, 0.12);
       v.ng.gain.setTargetAtTime(R.a * Math.min(1, sp / 14) ** 1.4 * (heavy ? 0.1 : 0.06) * low, t, 0.1);
       v.wg.gain.setTargetAtTime(R.a * wet * Math.min(1, sp / 10) * (heavy ? 0.08 : 0.055) * low, t, 0.1);
       /* すれ違う大型車: 近くを速く通ると、風圧の「ゴォッ」 */
@@ -16345,7 +16428,7 @@ const CITY = {
     return { ready: this.ready, place: { arc: r(this.arc), crowd: r(this.crowd), green: r(this.green), hill: r(this.hill), urban: r(this.urban), hi: r(this.hi || 0) }, month: this.mon(), time: curTime,
       out: gv(this.out), verb: gv(this.vs), crowdG: this.am ? gv(this.am.g) : 0, leaves: this.nat ? gv(this.nat.g) : 0, cicadas: this.cho ? { abura: gv(this.cho.abura.g), minmin: gv(this.cho.minmin.g), higu: gv(this.cho.higu.g) } : null, far: this.far ? gv(this.far.g) : 0,
       rain: this.wx ? gv(this.wx.g) : 0, roof: this.wx ? gv(this.wx.rg) : 0, wetBus: this.wx ? gv(this.wx.sg) : 0,
-      cars: (this.tv || []).filter(v => v.car).map(v => ({ d: Math.round(Math.hypot(v.car.x - SND.lis.x, v.car.z - SND.lis.z)), v: r(v.car.v || 0), eng: gv(v.eg), tire: gv(v.ng), wet: gv(v.wg), f: Math.round(v.o.frequency.value) })),
+      cars: (this.tv || []).filter(v => v.car).map(v => ({ d: Math.round(Math.hypot(v.car.x - SND.lis.x, v.car.z - SND.lis.z)), v: r(v.car.v || 0), eng: gv(v.eg), tire: gv(v.ng), wet: gv(v.wg), f: Math.round(v.o.frequency.value), k: v.pk, rpm: v.car._es ? Math.round(v.car._es.rpm) : 0, g: v.car._es ? v.car._es.g : 0 })),
       lis: { vx: r(this.lv.vx), vz: r(this.lv.vz) }, street: { wide: r(this.wide), canyon: r(this.canyon), wallD: Math.round(this.wallD), echo: this.st ? r(this.st.out.gain.value) : 0, delay: this.st ? r(this.st.d.delayTime.value) : 0 }, dop: this.dl, siren: this.sv ? { d: Math.round(this.sv.R ? this.sv.R.d : 0), dop: this.sv.R ? +this.sv.R.dop.toFixed(4) : 1 } : null,
       trams: rv(this.tramV), trains: rv(this.trainV), signal: this.sgNow, shop: this.bgm && this.bgm.shop ? this.bgm.shop.pat.style : -1, ev: this.ev };
   },
