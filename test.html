@@ -5182,7 +5182,7 @@ $('btnFreeCont').addEventListener('click', () => { $('result').hidden = true; st
 $('btnPause').addEventListener('click', () => { if (state === 'pause') resumeGame(); else if (state !== 'menu') pauseGame(); });
 $('btnResume').addEventListener('click', resumeGame);
 if ($('btnView')) $('btnView').addEventListener('click', e => { e.currentTarget.blur(); cycleCam(); });
-$('btnRestart').addEventListener('click', () => { $('pause').hidden = true; document.body.classList.remove('flying'); if (window.MI && MI.on && MI.kind !== 'bus') MI.retry(); else if (window.BUSOPS && BUSOPS.on) BUSOPS.start(BUSOPS.lineIdx); else if (pausedFrom === 'free' || pausedFrom === 'fly') startFree(false); else startRace(COURSE); });
+$('btnRestart').addEventListener('click', () => { $('pause').hidden = true; document.body.classList.remove('flying'); if (window.BUSOPS && BUSOPS.on) BUSOPS.start(BUSOPS.lineIdx); else if (pausedFrom === 'free' || pausedFrom === 'fly') startFree(false); else startRace(COURSE); });
 $('btnPauseMenu').addEventListener('click', goMenu);
 $('btnFly').addEventListener('click', () => startFly(true));
 if ($('btnOmake')) $('btnOmake').addEventListener('click', () => startOmake());   /* メニューの「最強号を眺める」はやめた (ボタンが無ければ何もしない。街を走るハイエースの最強号はそのまま) */ $('btnOmakeView').addEventListener('click', () => omakeCycle()); if ($('btnOmakeCar')) $('btnOmakeCar').addEventListener('click', () => { if (GAISEN.swap) GAISEN.swap(); }); $('btnOmakeMenu').addEventListener('click', () => goMenu());
@@ -5224,9 +5224,9 @@ addEventListener('pointerdown', e => { if ((state === 'race' || state === 'free'
 addEventListener('pointerup', e => { if (!ORBIT.down) return; const [x, y, t] = ORBIT.down; ORBIT.down = null; if (Math.hypot(e.clientX - x, e.clientY - y) < 6 && performance.now() - t < 400 && (state === 'race' || state === 'free')) { ORBIT.on = !ORBIT.on; if (ORBIT.on) { ORBIT.px = e.clientX; ORBIT.py = e.clientY; } } });
 addEventListener('pointermove', e => { if (!ORBIT.on || (state !== 'race' && state !== 'free')) return; if (ORBIT.px != null) { ORBIT.yaw -= (e.clientX - ORBIT.px) * 0.008; ORBIT.pitch = THREE.MathUtils.clamp(ORBIT.pitch + (e.clientY - ORBIT.py) * 0.005, -0.25, 1.1); } ORBIT.px = e.clientX; ORBIT.py = e.clientY; });
 let pausedFrom = null;
-function pauseGame() { pausedFrom = state; state = 'pause'; $('pause').hidden = false; $('pauseMode').textContent = window.MI && MI.on ? 'ミッション' : window.BUSOPS && BUSOPS.on ? '路線運行' : pausedFrom === 'free' ? 'フリー走行' : pausedFrom === 'fly' ? '飛行モード' : 'タイムアタック'; $('btnPauseFly').textContent = pausedFrom === 'fly' ? '運転に戻る（F）' : '飛行モード（F）'; }
+function pauseGame() { pausedFrom = state; state = 'pause'; $('pause').hidden = false; $('pauseMode').textContent = window.BUSOPS && BUSOPS.on ? '路線運行' : pausedFrom === 'free' ? 'フリー走行' : pausedFrom === 'fly' ? '飛行モード' : 'タイムアタック'; $('btnPauseFly').textContent = pausedFrom === 'fly' ? '運転に戻る（F）' : '飛行モード（F）'; }
 function resumeGame() { if (state !== 'pause') return; state = pausedFrom || 'race'; $('pause').hidden = true; last = performance.now(); }
-function goMenu() { if (window.MI) MI.stop(); if (window.BUSOPS) BUSOPS.stop(); endOmake(); vehEnd(); document.body.classList.remove('flying'); document.body.classList.add('inmenu'); $('result').hidden = true; $('pause').hidden = true; $('menu').hidden = false; state = 'menu'; ghostCar.visible = false; ui.msg.hidden = true; $('annc').hidden = true; document.body.classList.remove('free'); camInit = false; }
+function goMenu() { if (window.BUSOPS) BUSOPS.stop(); endOmake(); vehEnd(); document.body.classList.remove('flying'); document.body.classList.add('inmenu'); $('result').hidden = true; $('pause').hidden = true; $('menu').hidden = false; state = 'menu'; ghostCar.visible = false; ui.msg.hidden = true; $('annc').hidden = true; document.body.classList.remove('free'); camInit = false; }
 function startFree(keepPos, where) { resetFences(); vehBegin();
   document.body.classList.remove('inmenu');
   $('menu').hidden = true; $('result').hidden = true; $('pause').hidden = true; ui.msg.hidden = true;
@@ -5277,7 +5277,7 @@ function startRace(course) { resetFences();
   $('ghostInfo').textContent = rank.topGhost && COURSE === 0 && !VEH.on ? `ゴースト：1位 ${String(rank.topGhost.name || '').slice(0, 16)}` : (bestRec ? 'ゴースト：自己ベスト' : '');
   audio.start();
 }
-function resetToCp() { if (window.MI && MI.on && MI.kind !== 'bus') MI.reset(); else if (window.BUSOPS && BUSOPS.on) BUSOPS.reset(); else placeAt(lastCp); }
+function resetToCp() { if (window.BUSOPS && BUSOPS.on) BUSOPS.reset(); else placeAt(lastCp); }
 let lastRun = null;
 function finish() {
   state = 'done'; const t = raceT;
@@ -6537,7 +6537,6 @@ function drawMini() {
   gateMini(mctx, sc, z);   /* 次のゲートまでの道すじを白く */
   G.cps.forEach((c, i) => { if (i < nextCp) return; mctx.fillStyle = i === nextCp ? '#ffe14d' : 'rgba(255,255,255,.7)'; mctx.beginPath(); mctx.arc((c.x - AX0) * sc, (c.z - AZ0) * sc, (i === nextCp ? 6 : 4) / z, 0, 7); mctx.fill(); });
   }
-  if (window.MI && MI.on) MI.mini(mctx, sc, z, AX0, AZ0);   /* ミッションの道順と行き先 (missions.js) */
   mctx.restore();
   mctx.fillStyle = '#ff7a1a'; mctx.strokeStyle = '#000'; mctx.lineWidth = 1.5; mctx.beginPath(); mctx.moveTo(W / 2, H / 2 - 9); mctx.lineTo(W / 2 + 6, H / 2 + 7); mctx.lineTo(W / 2, H / 2 + 3); mctx.lineTo(W / 2 - 6, H / 2 + 7); mctx.closePath(); mctx.fill(); mctx.stroke();
 }
@@ -10906,7 +10905,7 @@ function updatePeds(dt) {
    信号のある横断歩道を歩行者用の青で渡る人、自転車に乗る人 (updateBikes の自転車に乗せる)。バスに当たると飛ばされて起き上がる (前と同じ) */
 var TRAM_PLATFORMS = [], ZEBRAS = [];
 const PPL = { on: false, kinds: [], walkers: [], stops: new Map(), cross: new Map(), ways: [], chunks: [], cgrid: new Map(), cand: null, candAt: null, sigs: null, ext: [], frus: new THREE.Frustum(), fm: new THREE.Matrix4(), t: 0 };
-const PPL_DRAW = 170, PPL_R = 230, PPL_POOL = 520, PPL_FR = { walk: [0, 16], idle: [16, 8], sit: [24, 1], bike: [25, 12], old: [37, 16], walkU: [53, 16], idleU: [69, 8], walkPh: [77, 16], idlePh: [93, 8], bikeStop: [MOB ? 53 : 101, 1], hail: [MOB ? 54 : 102, 1] }, PPL_NF = MOB ? 55 : 103, PPL_TW = 2048, PPL_BIKE_H = 1.65;
+const PPL_DRAW = 170, PPL_R = 230, PPL_POOL = 520, PPL_FR = { walk: [0, 16], idle: [16, 8], sit: [24, 1], bike: [25, 12], old: [37, 16], walkU: [53, 16], idleU: [69, 8], walkPh: [77, 16], idlePh: [93, 8], bikeStop: [MOB ? 53 : 101, 1] }, PPL_NF = MOB ? 54 : 102, PPL_TW = 2048, PPL_BIKE_H = 1.65;
 /* 日傘・スマホを持つ姿勢 (スマホの軽いモードは焼き込まず、ふつうの歩き・立ちで描く)。hold: 1 = 日傘, 2 = スマホを見ながら歩く, 3 = 立ち止まるとスマホを見る */
 const PPL_HOLD = MOB ? null : { 1: { walk: 'walkU', old: 'walkU', idle: 'idleU' }, 2: { walk: 'walkPh', idle: 'idlePh' }, 3: { idle: 'idlePh' } };
 /* 人の多い所: [x0, z0, x1, z1, 重み, 半径] (線分からの距離のガウス)。地図の座標 */
@@ -11104,8 +11103,6 @@ function pplBake(name, gltf, cfg) {
     for (let f = 0; f < 8; f++) { pose(ci, ci.duration * f / 8, parMod); sample(fr); put(PPL_FR.idleU[0] + f, Z); }
     for (let f = 0; f < 16; f++) { pose(cw, cw.duration * f / 16, hw(phMod)); sample(fr); put(PPL_FR.walkPh[0] + f, Z); }
     for (let f = 0; f < 8; f++) { pose(ci, ci.duration * f / 8, phMod); sample(fr); put(PPL_FR.idlePh[0] + f, Z); } }
-  /* 手を挙げてタクシーを止める人 (missions.js): 右腕を頭の横へ高く上げる (ひじは少し曲げて外へ) */
-  { const ua = bone.UpperArmR, la = bone.LowerArmR; if (ua && la && bone.PalmR) pose(ci, 0, () => { const sh = wp(ua), sx = Math.sign(sh.x) || 1, u = 1 / k; ik(ua, la, uarm.R, farm.R, sh.clone().add(new THREE.Vector3(sx * 0.13 * u, 0.52 * u, 0.08 * u)), new THREE.Vector3(sx, -0.2, -0.5)); }); else pose(ci, 0); sample(fr); put(PPL_FR.hail[0], Z); }
   mixer.stopAllAction();
   /* 描画用の形: 頂点の番号から焼き込みを引く (gl_VertexID)。立ち姿勢を position に入れて大きさの目安にする */
   const g = new THREE.BufferGeometry(); g.setIndex(idx);
@@ -12689,7 +12686,7 @@ function frame(now) {
     }
     for (let k = 0; k < 2; k++) { physics(dt / 2); tramCollide(); trafficCollide(); if (typeof netCollide === 'function') netCollide(); knockFences(); if (typeof hitStep === 'function') hitStep(); if (typeof carSep === 'function') carSep(); }   /* 車どうしをめり込ませない (crash.js) */
     updateFenceDebris(dt);
-    if (window.BUSOPS && BUSOPS.on) { BUSOPS.update(dt); busRidersSit(); } if (window.MI && MI.on) MI.update(dt);   /* ミッション (missions.js) */   /* 路線運行 (busops.js)。座った乗客は車内の席に座らせる */
+    if (window.BUSOPS && BUSOPS.on) { BUSOPS.update(dt); busRidersSit(); }   /* 路線運行 (busops.js)。座った乗客は車内の席に座らせる */
     updateTrams(dt); updateTrains(dt); updateTraffic(dt); updatePeds(dt); updateBikes(dt); updateAnnc(dt); updateShieki(dt); updateSignals(dt); updateMoats(dt);
     if (state !== 'race' && state !== 'count' && state !== 'pause') for (const o of cpObjs) o.grp.visible = false;   // ゲートはレース中だけ (フリー走行・ゴール後・メニューでは出さない)
     if (state === 'race') {
@@ -27783,7 +27780,7 @@ addEventListener('keydown', e => {
 function uixModeSync() {
   const m = $('uixMode'), r = $('uixRoute'); if (!m) return; let a = 'タイムアタック', b = '愛大南 → 松山市駅';
   const bo = window.BUSOPS && BUSOPS.on, net = window.NET && NET.on;
-  if (window.MI && MI.on && MI.last) { a = 'ミッション'; b = MI.last.name; } else if (bo) { a = '路線運行'; b = ''; } else if (state === 'free' || document.body.classList.contains('free')) { a = net ? 'みんなで走る' : 'フリー走行'; b = '松山市中心部'; }
+  if (bo) { a = '路線運行'; b = ''; } else if (state === 'free' || document.body.classList.contains('free')) { a = net ? 'みんなで走る' : 'フリー走行'; b = '松山市中心部'; }
   else if (typeof COURSE !== 'undefined' && COURSE === 1) { a = 'お城一周'; b = 'JR松山駅 発着'; }
   if (m.textContent !== a) m.textContent = a; if (r.textContent !== b) r.textContent = b; r.hidden = !b;
 }
@@ -27817,324 +27814,6 @@ uixBuildHud(); requestAnimationFrame(uixHudLoop);
 { const el = $('pause'); if (el && window.MutationObserver) new MutationObserver(() => { if (!el.hidden) { const f = $('btnPauseFly'); if (f) f.textContent = f.textContent.replace(/（F）/, ''); uixPauseSel(0, true); } }).observe(el, { attributes: true, attributeFilter: ['hidden'] }); }
 window.__uix = { select: uixSelect, beep: uixBeep, rank: uixRank, wanted: uixWanted, UIX };
 
-
-/* ================= ミッション (missions.js): 遊ぶ目的。路線バス・タクシー・配達 =================
-   mk.py が ui.js の後ろにつなげる (同じ module)。app.js 側のフックは window.MI?.xxx の数行だけ:
-     frame (physics の後、state が free のとき) → MI.update(dt)
-     drawMini (地図を回して動かした中) → MI.mini(ctx, sc, z, AX0, AZ0)   道順の線と行き先の点
-     goMenu → MI.stop() / resetToCp → MI.reset() / 一時停止の「やり直し」→ MI.retry()
-   路線バスは前からの路線運行 (busops.js の BUSOPS.start) をそのまま使い、終点に着いたら星とお金をこちらの結果画面に出す。
-   タクシー: 道ばたで手を挙げる人 (people の 'hail' の姿勢) の横に止めて乗せ、行き先 (バス停の名前の所) まで。早さと乗り心地 (急ブレーキ・急ハンドル・ぶつかり) で料金とチップ。
-   配達: 商用バンか軽トラで 3か所に届ける。ぶつけたり荒い運転をすると荷物の状態が下がり、受け取りの額が減る。時間切れで終わり。
-   行き先は roadNet (一般車の道) の上の点。道順は roadNet の最短の道 (一方通行を守る) で、地図に線、画面の上に向きの矢印・残りの道のり・残り時間。
-   目印は透けない物だけ: 路面の黄色い輪 (塗った線のように平ら) と、その上にゆっくり上下する下向きの三角。
-   お金: window.__eco = { add(n, why), get() } (ui-restyle の eco.js「お金・車の購入・修理」と共通。目安はレースのゴール 3万円)。eco.js が無いビルドだけ、最初に使うときに最小の物を作る (localStorage mcr_money、eco.js が最初の1回だけ引き継ぐ)。
-   1回の稼ぎの目安: 星3つで 2〜4万円 (路線バスは乗せた人 ×500円 + 星のボーナス、タクシーは料金 + チップ + 星のボーナス、配達は1か所 最大4000円 + 早く着いた分 + 星のボーナス)。 */
-const MI = window.MI = { on: false, kind: '', opt: null, prevKind: null, t: 0, phase: '', tgt: null, path: null, routeT: 0, res: null, last: null, hud: null, mk: null, held: 0, cool: {}, prevV: 0, prevH: 0, knock0: 0 };
-
-/* ---- お金 ---- */
-function miEco() {
-  if (window.__eco && typeof window.__eco.add === 'function') return window.__eco;
-  let m = 0; try { m = parseInt(localStorage.getItem('mcr_money') || '0', 10) || 0; } catch (e) {}
-  const log = [];
-  window.__eco = { add(n, why) { n = Math.round(n) || 0; m += n; log.push([Date.now(), n, why || '']); if (log.length > 60) log.shift(); try { localStorage.setItem('mcr_money', String(m)); } catch (e) {} try { window.dispatchEvent(new CustomEvent('eco', { detail: { n, why, total: m } })); } catch (e) {} return m; }, get() { return m; }, log };
-  return window.__eco;
-}
-const miYen = n => '¥' + Math.round(n).toLocaleString('ja-JP');
-const miStars = n => '<span class="on">' + '★'.repeat(n) + '</span><span class="off">' + '★'.repeat(3 - n) + '</span>';
-function miBest(id, st) { const k = 'mcr_mi_best_' + id; let b = 0; try { b = +(localStorage.getItem(k) || 0); if (st !== undefined && st > b) { localStorage.setItem(k, String(st)); b = st; } } catch (e) {} return b; }
-
-/* ---- 種類 ---- */
-const MI_LIST = [
-  { id: 'bus0', kind: 'bus', veh: 'bus', line: 0, name: '路線バス', sub: '東署前 → 大街道 → 松山市駅。停留所で乗せ降ろし、時間どおりに' },
-  { id: 'bus1', kind: 'bus', veh: 'bus', line: 1, name: '路線バス (お城まわり)', sub: 'JR松山駅前 発着。南堀端・大街道・本町をまわる' },
-  { id: 'taxi', kind: 'taxi', veh: 'taxi', name: 'タクシー', sub: '手を挙げる人を拾って行き先へ。3人まで。早さと乗り心地でチップ' },
-  { id: 'dutro', kind: 'deliv', veh: 'dutro', name: '配達 (商用バン)', sub: '3か所に荷物を届ける。ぶつけると荷物の評価が下がる' },
-  { id: 'keitruck', kind: 'deliv', veh: 'keitruck', name: '配達 (軽トラ)', sub: '小回りの利く軽トラで 3か所。時間は少し短め' },
-];
-
-/* ---- 画面 ---- */
-for (const m of MI_LIST) if (m.kind === 'deliv' && typeof VEH_INFO !== 'undefined' && VEH_INFO[m.veh]) m.name = `配達 (${VEH_INFO[m.veh].name})`;   /* 車の名前はメニューの車えらびと同じ */
-const MI_CSS = `
-#miHud{position:fixed;left:50%;top:calc(12px + env(safe-area-inset-top,0px));transform:translateX(-50%);z-index:5;display:none;align-items:center;gap:14px;padding:8px 16px;background:rgba(16,18,20,.78);color:#fff;font:700 14px var(--ux-font,var(--f-body,sans-serif));line-height:1.3;pointer-events:none;max-width:calc(100vw - 260px)}
-body.mission #miHud{display:flex} body.mission.flying #miHud,body.mission.busops #miHud{display:none!important}
-#miHud .ttl{font-size:12px;color:#b9bec4;font-weight:600} #miHud .obj{font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#miHud .num{font:800 26px/1 var(--ux-font,var(--f-body,sans-serif));text-align:right;min-width:64px} #miHud .num small{display:block;font-size:11px;font-weight:600;color:#b9bec4;margin-top:3px}
-#miHud .num.low{color:#ffb35a} #miHud .arr{width:34px;height:34px;flex:none;position:relative} #miHud .arr i{position:absolute;inset:0;clip-path:polygon(50% 0,92% 78%,50% 60%,8% 78%);background:#fff}
-#miHud .meter{font:800 18px/1 var(--ux-font,var(--f-body,sans-serif));text-align:right} #miHud .meter small{display:block;font-size:11px;font-weight:600;color:#b9bec4;margin-top:3px}
-#miToast{position:fixed;left:50%;bottom:calc(150px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:6;display:none;text-align:center;pointer-events:none}
-body.mission #miToast{display:block} body.mission #boResult{display:none!important} #miToast div{background:rgba(16,18,20,.82);color:#f2f2f2;padding:5px 14px;margin-top:4px;font:700 15px var(--ux-font,var(--f-body,sans-serif))} #miToast .bad{color:#ffb0a0} #miToast .good{color:#bfe8b8}
-#miPick .card,#miResult .card{background:#16181a;color:#fff;border:0;border-radius:0;width:min(560px,100%)}
-#miPick h2,#miResult h2{margin:0 0 4px;font:900 26px var(--ux-font,var(--f-body,sans-serif))} #miPick .money,#miResult .money{color:#c9ced3;font-weight:700;margin-bottom:12px}
-#miPick .list{display:flex;flex-direction:column;gap:6px} #miPick .it{display:flex;align-items:center;gap:12px;text-align:left;padding:10px 14px;background:#24272a;color:#fff;border:0;border-radius:0;cursor:pointer;font:inherit}
-#miPick .it:hover,#miPick .it:focus-visible{background:#fff;color:#111} #miPick .it b{font-size:17px;display:block} #miPick .it span{font-size:12px;opacity:.75;display:block;margin-top:2px} #miPick .it .st{margin-left:auto;white-space:nowrap;font-size:15px}
-.mistar .on{color:#fff} .mistar .off{color:#4a4e52} #miPick .it:hover .mistar .on{color:#111} #miPick .it:hover .mistar .off{color:#bbb}
-#miResult .big{font-size:44px;letter-spacing:.08em;margin:6px 0 2px} #miResult .pay{font:900 30px var(--ux-font,var(--f-body,sans-serif));margin:4px 0 10px}
-#miResult table{width:100%;border-collapse:collapse;margin:6px 0;font-size:14px} #miResult td{padding:4px 4px;border-bottom:1px solid rgba(255,255,255,.1)} #miResult td:last-child{text-align:right}
-#miResult .row,#miPick .row{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap} #miResult button,#miPick .row button{flex:1;padding:10px 12px;border:0;border-radius:0;background:#2c2f33;color:#fff;font:800 15px var(--ux-font,var(--f-body,sans-serif));cursor:pointer}
-#miResult button.go{background:#fff;color:#111}
-@media (max-width:720px){#miHud{max-width:calc(100vw - 24px);top:calc(64px + env(safe-area-inset-top,0px));gap:9px;padding:6px 10px} #miHud .obj{font-size:13px} #miHud .num{font-size:20px;min-width:48px} #miHud .arr{width:26px;height:26px} #miHud .meter{font-size:15px}}
-`;
-function miUI() {
-  if ($('miHud')) return;
-  const st = document.createElement('style'); st.id = 'miCss'; st.textContent = MI_CSS; document.head.appendChild(st);
-  const h = document.createElement('div'); h.id = 'miHud'; h.innerHTML = `<div class="arr" id="miArr"><i></i></div><div style="min-width:0;flex:1"><div class="ttl" id="miTtl"></div><div class="obj" id="miObj"></div></div><div class="meter" id="miMeter"></div><div class="num" id="miNum"></div>`; document.body.appendChild(h);
-  const t = document.createElement('div'); t.id = 'miToast'; document.body.appendChild(t);
-  const p = document.createElement('div'); p.className = 'overlay'; p.id = 'miPick'; p.hidden = true; document.body.appendChild(p);
-  const r = document.createElement('div'); r.className = 'overlay'; r.id = 'miResult'; r.hidden = true; document.body.appendChild(r);
-  /* メニューのタイル (フリー走行の下) */
-  const modes = document.querySelector('#menu .modes');
-  if (modes && !$('btnMission')) { const b = document.createElement('button'); b.className = 'mode'; b.id = 'btnMission'; b.innerHTML = '<span class="ic"></span><b>ミッション</b><span>路線バス・タクシー・配達</span>';
-    const free = $('btnFree'); modes.insertBefore(b, free ? free.nextSibling : null); b.addEventListener('click', () => miPick()); }
-}
-function miPick() {
-  miUI(); const p = $('miPick');
-  p.innerHTML = `<div class="card"><h2>ミッション</h2><div class="money">所持金 ${miYen(miEco().get())}</div><div class="list">${MI_LIST.map((m, i) => `<button class="it" data-i="${i}"><div><b>${m.name}</b><span>${m.sub}</span></div><div class="st mistar">${miStars(miBest(m.id))}</div></button>`).join('')}</div><div class="row"><button id="miPickClose">もどる</button></div></div>`;
-  p.querySelectorAll('.it').forEach(b => b.addEventListener('click', () => { p.hidden = true; MI.start(MI_LIST[+b.dataset.i]); }));
-  $('miPickClose').addEventListener('click', () => { p.hidden = true; }); p.hidden = false;
-  if (typeof uixBeep === 'function') try { uixBeep('ok'); } catch (e) {}
-}
-function miToast(text, cls) { const t = $('miToast'); if (!t) return; const d = document.createElement('div'); d.textContent = text; if (cls) d.className = cls; t.appendChild(d); while (t.children.length > 3) t.removeChild(t.firstChild); setTimeout(() => d.remove(), 3200); }
-
-/* ---- 道順 (roadNet の最短の道) ---- */
-function miHeapPush(H, e) { H.push(e); let i = H.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (H[p][0] <= H[i][0]) break; [H[p], H[i]] = [H[i], H[p]]; i = p; } }
-function miHeapPop(H) { const top = H[0], last = H.pop(); if (H.length) { H[0] = last; let i = 0; for (;;) { const l = i * 2 + 1, r = l + 1; let m = i; if (l < H.length && H[l][0] < H[m][0]) m = l; if (r < H.length && H[r][0] < H[m][0]) m = r; if (m === i) break; [H[m], H[i]] = [H[i], H[m]]; i = m; } } return top; }
-function miWayPts(w, s0, s1, out) {   /* 道 w の s0 → s1 (どちら向きでも) の点 */
-  const D = w.D, P = w.P, up = s1 >= s0; const [x0, z0] = wayPose(w, s0); out.push([x0, z0]);
-  if (up) { for (let i = 0; i < P.length; i++) if (D[i] > s0 && D[i] < s1) out.push(P[i]); } else { for (let i = P.length - 1; i >= 0; i--) if (D[i] < s0 && D[i] > s1) out.push(P[i]); }
-  const [x1, z1] = wayPose(w, s1); out.push([x1, z1]);
-}
-function miNear(x, z, h, R) { if (!TTB.grid) TTB.grid = ttbGrid(); return (h !== undefined ? ttbNear(x, z, Math.sin(h), Math.cos(h), R) : null) || ttbNear(x, z, undefined, undefined, R); }
-function miRoute(x, z, h, T) {
-  const W = roadNet.ways, st = miNear(x, z, h, 30); if (!st) return null;
-  const w0 = W[st.wi]; let best = null;
-  if (st.wi === T.wi && (T.s - st.s) * st.dir >= 0) best = { d: Math.abs(T.s - st.s), direct: true };
-  const dist = new Map(), prev = new Map(), H = [];
-  const k0 = st.dir > 0 ? w0.b : w0.a, d0 = st.dir > 0 ? w0.L - st.s : st.s; dist.set(k0, d0); prev.set(k0, null); miHeapPush(H, [d0, k0]);
-  let n = 0;
-  while (H.length && n++ < 60000) { const [d, k] = miHeapPop(H); if (d > dist.get(k)) continue; if (best && d >= best.d) break;
-    for (const i of roadNet.ends.get(k) || []) { const w = W[i]; if (w.a === w.b) continue; const dir = w.a === k ? 1 : -1; if (w.oneway && w.oneway !== dir) continue;
-      if (i === T.wi) { const dd = d + (dir > 0 ? T.s : w.L - T.s); if (!best || dd < best.d) best = { d: dd, k, dir }; }
-      const e = dir > 0 ? w.b : w.a, nd = d + w.L; if (!dist.has(e) || nd < dist.get(e)) { dist.set(e, nd); prev.set(e, [i, dir, k]); miHeapPush(H, [nd, e]); } } }
-  if (!best) return null;
-  const pts = [[x, z]];
-  if (best.direct) miWayPts(w0, st.s, T.s, pts);
-  else { const seq = []; let k = best.k; while (prev.get(k)) { const [i, dir, from] = prev.get(k); seq.unshift([i, dir]); k = from; }
-    miWayPts(w0, st.s, st.dir > 0 ? w0.L : 0, pts); for (const [i, dir] of seq) { const w = W[i]; miWayPts(w, dir > 0 ? 0 : w.L, dir > 0 ? w.L : 0, pts); }
-    const wt = W[T.wi]; miWayPts(wt, best.dir > 0 ? 0 : wt.L, T.s, pts); }
-  pts.push([T.x, T.z]);
-  const C = [0]; for (let i = 1; i < pts.length; i++) C.push(C[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-  return { pts, C, L: C[C.length - 1] };
-}
-/* 道順の上の今の位置: 残りの道のりと、その 35m 先の点 */
-function miOnPath(P, x, z) {
-  let bi = 0, bt = 0, bd = 1e9; const n = Math.min(P.pts.length - 1, 400);
-  for (let i = 0; i < n; i++) { const a = P.pts[i], b = P.pts[i + 1], vx = b[0] - a[0], vz = b[1] - a[1], l2 = vx * vx + vz * vz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * vx + (z - a[1]) * vz) / l2)), d = Math.hypot(x - a[0] - vx * t, z - a[1] - vz * t); if (d < bd) { bd = d; bi = i; bt = t; } }
-  const s = P.C[bi] + (P.C[bi + 1] - P.C[bi]) * bt, s2 = Math.min(P.L, s + 35); let j = bi; while (j < P.pts.length - 2 && P.C[j + 1] < s2) j++;
-  const a = P.pts[j], b = P.pts[j + 1], f = (s2 - P.C[j]) / ((P.C[j + 1] - P.C[j]) || 1);
-  return { off: bd, left: P.L - s, ax: a[0] + (b[0] - a[0]) * f, az: a[1] + (b[1] - a[1]) * f };
-}
-
-/* ---- 行き先の点 ---- */
-const MI_BOX = [-2000, 1400, -380, 1690];
-const miIn = (x, z) => x > MI_BOX[0] && x < MI_BOX[1] && z > MI_BOX[2] && z < MI_BOX[3];
-let MI_PLACES = null;
-function miPlaces() {   /* 名前のある所: バス停の名前 (同じ名前は1つ) と主な場所 */
-  if (MI_PLACES) return MI_PLACES; const seen = new Set(); MI_PLACES = [];
-  for (const [x, z, n] of G.bus || []) { if (!n || seen.has(n) || !miIn(x, z)) continue; seen.add(n); MI_PLACES.push({ n, x, z }); }
-  for (const p of [['道後温泉', 1150, -60], ['松山市駅', -1000, 1560], ['JR松山駅', -1880, 950], ['大街道', -225, 1100]]) if (!seen.has(p[0])) { seen.add(p[0]); MI_PLACES.push({ n: p[0], x: p[1], z: p[2] }); }
-  return MI_PLACES;
-}
-/* 点の近くの道の、車線の上の止める所 (縁石側)。一方通行は走れる向きだけ */
-function miStopAt(px, pz) {
-  const r = miNear(px, pz, undefined, 45); if (!r) return null; const W = roadNet.ways, w = W[r.wi];
-  const s = Math.max(Math.min(8, w.L / 2), Math.min(w.L - Math.min(8, w.L / 2), r.s)); let best = null;
-  for (const dir of [1, -1]) { if (w.oneway && w.oneway !== dir) continue; const [x, z, h] = trafficLanePt({ w: r.wi, dir, s, pull: 0.4 }, 0), d = Math.hypot(x - px, z - pz); if (!best || d < best.d) best = { x, z, h, d, wi: r.wi, s, dir }; }
-  return best;
-}
-/* 歩道の上の待つ所: 車線から左へ見て最初に車道でなくなった所の 0.9m 先 */
-function miCurbSpot(T) {
-  const lx = Math.cos(T.h), lz = -Math.sin(T.h);   /* 左 (歩道側) */
-  for (let o = 0.5; o < 12; o += 0.25) { const x = T.x + lx * o, z = T.z + lz * o; if (onCarriageway(x, z, 0.1)) continue;
-    const px = x + lx * 0.9, pz = z + lz * 0.9; if (onCarriageway(px, pz, 0.1) || (typeof pplInMoat === 'function' && pplInMoat(px, pz)) || (typeof pplBlocked === 'function' && pplBlocked(px, pz))) return null;
-    return { x: px, z: pz, h: Math.atan2(-lx, -lz) }; }
-  return null;
-}
-function miPickPlace(x, z, d0, d1, not) {
-  const L = miPlaces().filter(p => { const d = Math.hypot(p.x - x, p.z - z); return d > d0 && d < d1 && !(not || []).includes(p.n); });
-  for (let k = 0; k < 12 && L.length; k++) { const p = L.splice(Math.floor(Math.random() * L.length), 1)[0], T = miStopAt(p.x, p.z); if (T && miIn(T.x, T.z)) return { ...T, n: p.n }; }
-  return null;
-}
-
-/* ---- 目印 (透けない): 路面の黄色い輪と下向きの三角 ---- */
-function miMarker() {
-  if (MI.mk) return MI.mk; const g = new THREE.Group(), col = 0xf2b21b;
-  const ring = new THREE.Mesh(new THREE.RingGeometry(3.4, 4.0, 40), new THREE.MeshBasicMaterial({ color: col, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.07; g.add(ring);
-  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.85, 1.7, 3), new THREE.MeshBasicMaterial({ color: col })); cone.rotation.x = Math.PI; g.add(cone); g.userData.cone = cone; g.userData.ring = ring;
-  g.visible = false; scene.add(g); MI.mk = g; return g;
-}
-function miShowMark(x, z, ringOn, hy) { const g = miMarker(); g.position.set(x, groundAt(x, z), z); g.userData.ring.visible = ringOn; g.userData.hy = hy || 5.2; g.visible = true; }
-
-/* ---- 始める・止める ---- */
-function miPlace(T, back) {
-  if (typeof crashRestore === 'function') try { crashRestore(car); } catch (e) {}
-  S.h = T.h; S.x = T.x - Math.sin(T.h) * (back || 0); S.z = T.z - Math.cos(T.h) * (back || 0); S.v = 0; S.lat = 0; S.yv = 0; S.y = groundAt(S.x, S.z); S.rev = false; S.gear = 0; S.steer = 0; S.yaw = 0; S.thr = S.brk = S.bp = 0; S.hazard = false; if (S.blink !== undefined) S.blink = 0;
-  camInit = false; MI.calm = MI.t + 1.5; MI.prevV = 0; MI.prevH = S.h; MI.lastXZ = MI.lastXZ && [S.x, S.z]; MI.knock0 = (window.__hit && window.__hit.knocks) || 0;
-}
-MI.start = function (M) {
-  miUI(); if (MI.on) MI.stop(true); $('miResult').hidden = true; $('miPick').hidden = true;
-  if (MI.prevKind === null) MI.prevKind = VEH.kind;
-  MI.last = M; MI.kind = M.kind; MI.opt = M; MI.t = 0; MI.res = null; MI.cool = {}; MI.held = 0; MI.path = null; MI.tgt = null; MI.routeT = 0; MI.events = []; MI.knock0 = (window.__hit && window.__hit.knocks) || 0;
-  VEH.kind = M.veh; MI.on = true; document.body.classList.add('mission');
-  if (M.kind === 'bus') { BUSOPS.start(M.line); MI.phase = 'bus'; return; }
-  startFree(false);
-  if (M.kind === 'taxi') {
-    MI.ride = 0; MI.rides = []; MI.total = 0;
-    const T = miStopAt(-1012, 1528) || miStopAt(-1000, 1560); if (T) miPlace(T, 0);
-    miTaxiNext(); ui.msg.textContent = 'タクシー'; }
-  else {
-    const T = miStopAt(-700, 1290) || miStopAt(-1000, 1560); if (T) miPlace(T, 0);
-    MI.cargo = 100; MI.drops = []; MI.delivered = 0; MI.paid = 0; const k = M.veh === 'keitruck';
-    let x = S.x, z = S.z; const names = [];
-    for (let i = 0; i < 3; i++) { const p = miPickPlace(x, z, 300, 1000, names) || miPickPlace(x, z, 150, 1500, names); if (!p) break; names.push(p.n); MI.drops.push(p); x = p.x; z = p.z; }
-    let est = 0; x = S.x; z = S.z; for (const p of MI.drops) { est += Math.hypot(p.x - x, p.z - z) * 1.4 / 8.5 + 25; x = p.x; z = p.z; }
-    MI.limit = Math.round((est * (k ? 1.15 : 1.3) + 30) / 10) * 10; MI.phase = 'deliv'; miDelivTarget();
-    ui.msg.textContent = `配達 ${MI.drops.length}か所`; }
-  ui.msg.hidden = false; setTimeout(() => { if (MI.on && state === 'free') ui.msg.hidden = true; }, 1800);
-  MI.prevV = S.v; MI.prevH = S.h;
-};
-MI.stop = function (keep) {
-  if (!MI.on && !keep) { const r = $('miResult'); if (r) r.hidden = true; }
-  MI.on = false; document.body.classList.remove('mission'); if (MI.mk) MI.mk.visible = false;
-  if (MI.hail) { miDropPerson(MI.hail); MI.hail = null; } if (MI.off) { miDropPerson(MI.off); MI.off = null; }
-  if (!keep) { if (MI.prevKind !== null) { VEH.kind = MI.prevKind; MI.prevKind = null; if (typeof vehUISync === 'function') try { vehUISync(); } catch (e) {} } const r = $('miResult'); if (r) r.hidden = true; }
-  if (S) S.hazard = false;
-};
-MI.retry = function () { if (MI.last) MI.start(MI.last); };
-MI.reset = function () {   /* R: 道順の上の少し手前に戻す (行き先は同じ) */
-  const T = miNear(S.x, S.z, S.h, 40); if (!T) return; const w = roadNet.ways[T.wi]; const [x, z, h] = trafficLanePt({ w: T.wi, dir: T.dir, s: T.s, pull: 0 }, 0); miPlace({ x, z, h }, 0); if (w) MI.path = null;
-};
-function miDropPerson(p) { if (!p || typeof PPL === 'undefined') return; const i = PPL.ext.indexOf(p); if (i >= 0) PPL.ext.splice(i, 1); }
-
-/* ---- タクシー ---- */
-const MI_TAXI_N = 3;
-function miTaxiFare(m) { return m <= 1200 ? 600 : 600 + Math.ceil((m - 1200) / 280) * 100; }   /* 初乗り 1.2km 600円、そのあと 280m ごとに 100円 (松山の中型の運賃に近い数) */
-function miTaxiNext() {
-  MI.phase = 'find'; MI.tgt = null; MI.path = null; MI.held = 0;
-  const W = roadNet.ways;
-  for (let k = 0; k < 300; k++) { const wi = Math.floor(Math.random() * W.length), w = W[wi]; if (w.L < 40 || (w.rw || 0) < 5.5) continue;
-    const s = 15 + Math.random() * (w.L - 30), dir = w.oneway || (Math.random() < 0.5 ? 1 : -1), [x, z, h] = trafficLanePt({ w: wi, dir, s, pull: 0.4 }, 0), d = Math.hypot(x - S.x, z - S.z);
-    if (d < 140 || d > 420 || !miIn(x, z)) continue; const c = miCurbSpot({ x, z, h }); if (!c) continue;
-    MI.tgt = { x, z, h, wi, s, dir, n: '' }; MI.hailAt = c;
-    if (typeof pplExtPerson === 'function') try { MI.hail = pplExtPerson(c.x, c.z, c.h - 0.5, 'hail'); } catch (e) {}
-    break; }
-  if (!MI.tgt) { const T = miStopAt(S.x + Math.sin(S.h) * 250, S.z + Math.cos(S.h) * 250); if (T) { MI.tgt = { ...T, n: '' }; MI.hailAt = miCurbSpot(T); if (MI.hailAt && typeof pplExtPerson === 'function') MI.hail = pplExtPerson(MI.hailAt.x, MI.hailAt.z, MI.hailAt.h, 'hail'); } }
-  MI.legT = 0;
-}
-function miTaxiBoard() {
-  miDropPerson(MI.hail); MI.hail = null;
-  const p = miPickPlace(S.x, S.z, 650, 1900) || miPickPlace(S.x, S.z, 350, 2600); if (!p) { miTaxiNext(); return; }
-  MI.phase = 'ride'; MI.tgt = p; MI.path = null; MI.routeT = 0; MI.held = 0; MI.comfort = 100; MI.odo = 0; MI.legT = 0; MI.lastXZ = [S.x, S.z];
-  const R = miRoute(S.x, S.z, S.h, p); const L = R ? R.L : Math.hypot(p.x - S.x, p.z - S.z) * 1.4; MI.legLimit = Math.round((L / 8.5 + 25) / 5) * 5; MI.path = R;
-  miToast(`「${p.n} までお願いします」`); if (typeof uixBeep === 'function') try { uixBeep('ok'); } catch (e) {}
-}
-function miTaxiArrive() {
-  const fare = miTaxiFare(MI.odo), late = Math.max(0, MI.legT - MI.legLimit), c = Math.max(0, MI.comfort);
-  const tip = Math.round(fare * 0.3 * (c / 100) ** 2 * Math.max(0, 1 - late / 60) / 10) * 10;
-  const star = c >= 85 && late <= 0 ? 3 : c >= 60 && late < 40 ? 2 : c >= 25 ? 1 : 0;
-  MI.rides.push({ n: MI.tgt.n, fare, tip, c: Math.round(c), t: MI.legT, lim: MI.legLimit, star, m: MI.odo }); MI.total += fare + tip; MI.ride++;
-  miToast(`${MI.tgt.n} 着　料金 ${miYen(fare)}${tip ? '　チップ ' + miYen(tip) : ''}`, 'good');
-  if (MI.tgt) { const c2 = miCurbSpot(MI.tgt); if (c2 && typeof pplExtPerson === 'function') try { MI.off = pplExtPerson(c2.x, c2.z, c2.h + Math.PI, 'idle'); setTimeout(() => { miDropPerson(MI.off); MI.off = null; }, 5000); } catch (e) {} }
-  if (MI.ride >= MI_TAXI_N) { miFinish(); return; }
-  miTaxiNext();
-}
-
-/* ---- 配達 ---- */
-function miDelivTarget() { const p = MI.drops[MI.delivered]; MI.tgt = p || null; MI.path = null; MI.routeT = 0; MI.held = 0; }
-
-/* ---- 乗り心地・荷物: 急ブレーキ・急発進・急ハンドル・ぶつかり ---- */
-function miRough(dt) {
-  const acc = (S.v - MI.prevV) / Math.max(dt, 1e-3); let dh = S.h - MI.prevH; while (dh > Math.PI) dh -= 2 * Math.PI; while (dh < -Math.PI) dh += 2 * Math.PI;
-  const lat = Math.abs(S.v * dh / Math.max(dt, 1e-3)); MI.prevV = S.v; MI.prevH = S.h;
-  const k = window.__hit ? window.__hit.knocks || 0 : 0, hitN = k - MI.knock0; MI.knock0 = k;
-  const out = []; if ((MI.calm || 0) > MI.t) return out;   /* 置き直した直後は数えない */
-  const ev = (key, cd, txt, pts) => { if ((MI.cool[key] || 0) > MI.t) return; MI.cool[key] = MI.t + cd; out.push([txt, pts]); MI.events.push([Math.round(MI.t * 10) / 10, key, +acc.toFixed(1), +(S.acc || 0).toFixed(1), +lat.toFixed(1), +(S.jolt || 0).toFixed(2), hitN]); };
-  if (acc < -11 || (S.jolt || 0) > 0.2 || hitN > 0) ev('hit', 1.5, 'ぶつかった', 1);
-  else if (Math.abs(S.v) > 1 && (S.acc || 0) < -3.4) ev('brk', 1.5, '急ブレーキ', 0.35);
-  else if ((S.acc || 0) > 2.9 && S.v > 0.5) ev('acc', 1.5, '急発進', 0.2);
-  if (lat > 4.2 && Math.abs(S.v) > 4) ev('lat', 1.5, '急ハンドル', 0.3);
-  return out;
-}
-
-/* ---- 毎フレーム ---- */
-MI.update = function (dt) {
-  if (!MI.on || state !== 'free') return;
-  if (MI.kind === 'bus') { if (BUSOPS.done && !MI.res) { MI.res = 1; setTimeout(() => { if (MI.on && BUSOPS.done) miFinish(); }, 1600); } return; }
-  MI.t += dt; MI.legT = (MI.legT || 0) + dt;
-  /* 荒い運転 */
-  for (const [txt, w] of miRough(dt)) {
-    if (MI.phase === 'ride') { const p = Math.round(w * 30); MI.comfort -= p; miToast(`${txt}　乗り心地 −${p}`, 'bad'); }
-    else if (MI.phase === 'deliv') { const p = Math.round(w * 14); MI.cargo = Math.max(0, MI.cargo - p); miToast(`${txt}　荷物 −${p}%`, 'bad'); } }
-  if (MI.phase === 'ride' && MI.lastXZ) { { const d = Math.hypot(S.x - MI.lastXZ[0], S.z - MI.lastXZ[1]); if (d < 15) MI.odo += d; } MI.lastXZ = [S.x, S.z]; }
-  /* 道順 (2秒ごと、外れたらすぐ) */
-  const T = MI.tgt;
-  if (T) { MI.routeT -= dt; let on = MI.path ? miOnPath(MI.path, S.x, S.z) : null;
-    if (MI.routeT <= 0 && (!MI.path || !on || on.off > 18)) { MI.routeT = 2; MI.path = miRoute(S.x, S.z, S.h, T) || MI.path; on = MI.path ? miOnPath(MI.path, S.x, S.z) : null; }
-    const dT = Math.hypot(T.x - S.x, T.z - S.z), left = on ? Math.min(on.left, Math.max(dT, on.left)) : dT;
-    const ax = on && dT > 40 ? on.ax : T.x, az = on && dT > 40 ? on.az : T.z;
-    const ang = Math.atan2(ax - S.x, az - S.z) - S.h; $('miArr').style.transform = `rotate(${-ang}rad)`;
-    if (MI.phase === 'find' && MI.hailAt) miShowMark(MI.hailAt.x, MI.hailAt.z, false, 3.5); else miShowMark(T.x, T.z, true, 5.2);
-    const g = MI.mk; g.userData.cone.position.y = g.userData.hy + Math.sin(MI.t * 2.2) * 0.25; g.userData.cone.rotation.y += dt * 0.8;
-    /* 着いた: 輪の中で止まる */
-    const near = MI.phase === 'find' ? (MI.hailAt ? Math.hypot(MI.hailAt.x - S.x, MI.hailAt.z - S.z) < 9 : dT < 9) : dT < 12;
-    const need = MI.phase === 'deliv' ? 3 : 1.4;
-    if (near && Math.abs(S.v) < 0.7) { MI.held += dt; S.hazard = MI.phase === 'deliv'; if (MI.phase === 'deliv' && MI.held < need) $('miObj').textContent = `荷物をおろしています… ${Math.ceil(need - MI.held)}`;
-      if (MI.held >= need) { S.hazard = false; MI.held = 0;
-        if (MI.phase === 'find') miTaxiBoard();
-        else if (MI.phase === 'ride') miTaxiArrive();
-        else { const pay = Math.round(4000 * (0.4 + 0.6 * MI.cargo / 100) / 10) * 10; MI.paid += pay; MI.delivered++; miToast(`${T.n} にお届け　${miYen(pay)}`, 'good'); if (MI.delivered >= MI.drops.length) { miFinish(); return; } miDelivTarget(); } } }
-    else { if (MI.held > 0 && MI.phase === 'deliv') S.hazard = false; MI.held = 0; }
-    miHud(left); }
-  if (MI.phase === 'deliv' && MI.t >= MI.limit) { miToast('時間切れ', 'bad'); miFinish(true); }
-};
-function miHud(left) {
-  const T = MI.tgt, num = $('miNum'), m = $('miMeter'); let ttl = '', obj = '', meter = '';
-  const fmt = s => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }, dist = left >= 1000 ? (left / 1000).toFixed(1) + 'km' : Math.round(left / 10) * 10 + 'm';
-  if (MI.phase === 'find') { ttl = `タクシー ${MI.ride + 1} / ${MI_TAXI_N}　空車`; obj = '手を挙げている人の横に止める'; num.innerHTML = `${dist}<small>お客さんまで</small>`; num.classList.remove('low'); }
-  else if (MI.phase === 'ride') { const r = MI.legLimit - MI.legT; ttl = `タクシー ${MI.ride + 1} / ${MI_TAXI_N}　実車　乗り心地 ${Math.max(0, Math.round(MI.comfort))}`; obj = `${T.n} まで　あと ${dist}`; num.innerHTML = `${fmt(r)}<small>目安</small>`; num.classList.toggle('low', r < 20); meter = `${miYen(miTaxiFare(MI.odo))}<small>料金</small>`; }
-  else if (MI.phase === 'deliv') { const r = MI.limit - MI.t; ttl = `配達 ${MI.delivered + 1} / ${MI.drops.length}　荷物 ${Math.round(MI.cargo)}%`; if (MI.held <= 0) obj = `${T.n} の近く　あと ${dist}`; else obj = $('miObj').textContent; num.innerHTML = `${fmt(r)}<small>残り</small>`; num.classList.toggle('low', r < 30); }
-  $('miTtl').textContent = ttl; $('miObj').textContent = obj; m.innerHTML = meter; m.style.display = meter ? '' : 'none';
-}
-/* 地図: 道順の線と行き先の点 (drawMini の回して動かした中で呼ぶ) */
-MI.mini = function (ctx, sc, z, ax0, az0) {
-  if (!MI.on || MI.kind === 'bus') return; const P = MI.path, T = MI.tgt; const X = x => (x - ax0) * sc, Z = v => (v - az0) * sc;
-  if (P && P.pts.length > 1) { ctx.strokeStyle = 'rgba(40,140,255,.95)'; ctx.lineWidth = 4.5 / z; ctx.lineJoin = 'round'; ctx.beginPath(); P.pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Z(p[1])) : ctx.moveTo(X(p[0]), Z(p[1]))); ctx.stroke(); }
-  if (T) { const tx = MI.phase === 'find' && MI.hailAt ? MI.hailAt.x : T.x, tz = MI.phase === 'find' && MI.hailAt ? MI.hailAt.z : T.z; ctx.fillStyle = '#f2b21b'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5 / z; ctx.beginPath(); ctx.arc(X(tx), Z(tz), 6 / z, 0, 7); ctx.fill(); ctx.stroke(); }
-};
-
-/* ---- 結果 ---- */
-function miFinish(timeout) {
-  const M = MI.last, eco = miEco(); let st = 0, pay = 0, ttl = '', rows = [];
-  if (MI.kind === 'bus') { const B = BUSOPS, s = Math.round(B.score), S2 = B.stats || {}; st = s >= 90 ? 3 : s >= 70 ? 2 : s >= 50 ? 1 : 0; pay = Math.round(((S2.board || 0) * 500 + [0, 6000, 12000, 22000][st]) / 10) * 10; ttl = `${B.line.dest} 行き 運行終了`;
-    rows = [['点数', `${s}点`], ['乗せたお客さん', `${S2.board || 0}人`], ['降ろしたお客さん', `${S2.alight || 0}人`], ['停車位置ぴったり', `${S2.perfect || 0}回`], ['乗客がよろけた', `${S2.sway || 0}回`], ['早発・通過', `${(S2.early || 0) + (S2.passed || 0)}回`]];
-    const r = $('boResult'); if (r) r.hidden = true; }
-  else if (MI.kind === 'taxi') { const R = MI.rides; st = R.length ? Math.round(R.reduce((a, r) => a + r.star, 0) / R.length) : 0; MI.bonus = [0, 5000, 10000, 18000][st]; pay = MI.total + MI.bonus; ttl = `タクシー ${R.length}人 お送りしました`;
-    rows = R.map((r, i) => [`${i + 1}. ${r.n} (${(r.m / 1000).toFixed(1)}km、${Math.round(r.t)}秒 / 目安 ${r.lim}秒、乗り心地 ${r.c})`, `${miYen(r.fare)}${r.tip ? ' + ' + miYen(r.tip) : ''}`]).concat([['評価のボーナス', miYen(MI.bonus)]]); }
-  else { const all = MI.delivered >= MI.drops.length; st = !all ? 0 : MI.cargo >= 90 ? 3 : MI.cargo >= 60 ? 2 : 1; pay = MI.paid + (all ? Math.round((MI.limit - MI.t) * 30 / 10) * 10 + [0, 3000, 6000, 10000][st] : 0); ttl = all ? '配達 完了' : `配達 時間切れ (${MI.delivered} / ${MI.drops.length})`;
-    rows = [['届けた数', `${MI.delivered} / ${MI.drops.length}`], ['荷物の状態', `${Math.round(MI.cargo)}%`], ['かかった時間', `${Math.floor(MI.t / 60)}分${Math.round(MI.t % 60)}秒 (制限 ${Math.floor(MI.limit / 60)}分${MI.limit % 60}秒)`], ['届けたぶん', miYen(MI.paid)], ['早く着いたぶん', all ? miYen(Math.round((MI.limit - MI.t) * 30 / 10) * 10) : '—'], ['評価のボーナス', all ? miYen([0, 3000, 6000, 10000][st]) : '—']]; }
-  pay = Math.max(0, pay); const tot = eco.add(pay, `${M.name}`); const best = miBest(M.id, st);
-  if (MI.mk) MI.mk.visible = false; S.hazard = false; MI.phase = 'done'; MI.tgt = null; MI.path = null;
-  const r = $('miResult');
-  r.innerHTML = `<div class="card"><div class="money">${M.name}</div><h2>${ttl}</h2><div class="big mistar">${miStars(st)}</div><div class="pay">+${miYen(pay)}</div><div class="money">所持金 ${miYen(tot ?? eco.get())}${best > st ? `　(これまでの最高 ★${best})` : ''}</div><table>${rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
-<div class="row"><button class="go" id="miAgain">もう一回</button><button id="miOther">別のミッション</button><button id="miMenu">メニュー</button></div></div>`;
-  $('miAgain').addEventListener('click', () => { r.hidden = true; MI.retry(); });
-  $('miOther').addEventListener('click', () => { r.hidden = true; MI.stop(); goMenu(); miPick(); });
-  $('miMenu').addEventListener('click', () => { r.hidden = true; MI.stop(); goMenu(); });
-  setTimeout(() => { if (MI.on) r.hidden = false; }, MI.kind === 'bus' ? 0 : 1200);
-  if (typeof uixBeep === 'function') try { uixBeep('ok'); } catch (e) {}
-}
-miUI();
-window.__mi = { list: MI_LIST, pick: miPick, route: miRoute, places: miPlaces, stopAt: miStopAt, finish: miFinish, eco: miEco };   /* テスト用 */
 
 // ================= 二番町・三番町の飲み屋街の店先 (nibancho セッション) =================
 // 二番町通り (z≈1067) と、その南の横道 (z≈1105 / 1170 / 1222)・縦の路地 (x≈-325 / -276) の沿道の1階を、ストリートビュー (2025-02) で1棟ずつ見て店の顔にする。
