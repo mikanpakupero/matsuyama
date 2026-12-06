@@ -6779,7 +6779,7 @@ function updateBikes(dt) {
     } else {
     const w = sideWalks[p.w]; p.sp = p.bsp * pplBikeGap(p, dt) * (1 + 0.22 * (PPL.wet || 0));   /* 雨の間は少し急ぐ */ p.s += p.sp * p.dir * dt; if (p.s > w.L || p.s < 0) { p.dir = -p.dir; p.s = Math.max(0, Math.min(w.L, p.s)); if (p.road) { const [mx, mz, mh] = wayPose(w, p.s); if (Math.hypot(p.x - refX, p.z - refZ) > 50 && !pplOnMedian(mx, mz, -Math.cos(mh) * p.side, Math.sin(mh) * p.side, w.off - 0.9)) p.side = -p.side; else { pplBikeSpawn(p, refX, refZ, 70, 260); p.road = undefined; } } }   /* 車道の自転車は道の端で向かいの車線へ (その場で折り返すと逆走になる)。近くなら遠くに出し直す */
     const [x, z, h0] = wayPose(w, p.s); const nx = Math.cos(h0) * p.side, nz = -Math.sin(h0) * p.side; /* 前の柱・建物・物をよける: 近くの自転車だけ 0.4秒ごとに 2.5m 先を調べ、ふさがっていたら空いている横 (車道側か建物側) へずれる。どちらもふさがっていたら減速 */
-    if (PPL.on && Math.hypot(p.x - refX, p.z - refZ) < 150) { p.obT = (p.obT || 0) - dt; if (p.obT <= 0) { p.obT = 0.4; const [ax, az, ah] = wayPose(w, Math.max(0, Math.min(w.L, p.s + 2.5 * p.dir))), anx = Math.cos(ah) * p.side, anz = -Math.sin(ah) * p.side, o0 = w.off - 0.9 + (p.lat || 0) + (p.dodge || 0);
+    const pdR = Math.hypot(p.x - refX, p.z - refZ); if (PPL.on && pdR < 150) { p.obT = (p.obT || 0) - dt; if (p.obT <= 0) { p.obT = pdR < 60 ? 0.4 : 1.0;   /* 遠い自転車は調べる間を空ける */ const [ax, az, ah] = wayPose(w, Math.max(0, Math.min(w.L, p.s + 2.5 * p.dir))), anx = Math.cos(ah) * p.side, anz = -Math.sin(ah) * p.side, o0 = w.off - 0.9 + (p.lat || 0) + (p.dodge || 0);
       const free = d => !pplBlocked(ax + anx * (o0 + d), az + anz * (o0 + d)); const cd = p.dodge || 0; p.dodgeT = free(-cd) ? 0 : free(0) ? cd : free(-0.9) ? cd - 0.9 : free(0.9) ? cd + 0.9 : cd;   /* 元の筋が空けば戻る */ p.obSlow = !free(0) && !free(-0.9) && !free(0.9); }
       p.dodge = (p.dodge || 0) + (Math.max(-1.8, Math.min(1.2, p.dodgeT || 0)) - (p.dodge || 0)) * Math.min(1, dt * 2.5); if (p.obSlow) { p.s -= p.sp * p.dir * dt * 0.8; } }
     const off = w.off - 0.9 + (p.lat || 0) + (p.dodge || 0);
@@ -7719,7 +7719,7 @@ function buildShopSigns() {
     const k = s[0]; ht(null);
     if (k === 'sode') {
       const [, x0, z0, hd, y0, y1, w, panels, on] = s, [nx, nz] = nrm(hd), rot = Math.PI - hd * Math.PI / 180, [wx, wz, hit] = wallAt(x0, z0, hd, (y0 + y1) / 2), gy = groundAt(wx, wz); if (!hit) continue;
-      const L = on ? lit : dim, ph = (y1 - y0) / panels.length, cx = wx + nx * (0.35 + w / 2), cz = wz + nz * (0.35 + w / 2);
+      const L = on ? lit : dim, ph = (y1 - y0) / panels.length, cx = wx + nx * (0.35 + w / 2), cz = wz + nz * (0.35 + w / 2); if (y0 < 3.3 && y1 - y0 <= 6) ht('shop');   /* 下の端が低い袖看板も外れて飛ぶ */
       box(dim, 0.12, y1 - y0 + 0.3, w + 0.5, cx - nx * 0.1, gy + (y0 + y1) / 2, cz - nz * 0.1, rot, '#5f6063');   /* 枠と取り付けの腕 (灰色) */
       panels.forEach((p, i) => { const [a, b] = panelCols(p), yc = gy + y1 - ph * (i + 0.5);
         box(L, 0.4, ph - 0.12, w, cx, yc, cz, rot, a); if (b) box(L, 0.42, ph * 0.28, w * 0.86, cx, yc - ph * 0.12, cz, rot, b); });
@@ -7731,8 +7731,9 @@ function buildShopSigns() {
       let y = top + leg + h; for (const [c, f] of bands) { box(L, w, h * f, 0.12, x - nx * 0.05, y - h * f / 2, z - nz * 0.05, rot, c); y -= h * f; }
     } else if (k === 'front') {
       const [, x0, z0, hd, w, y0, h, c, band, awn, on] = s, [nx, nz] = nrm(hd), rot = Math.PI - hd * Math.PI / 180, [wx, wz, hit] = wallAt(x0, z0, hd, y0 + h / 2), gy = groundAt(wx, wz), L = on ? lit : dim; if (!hit) continue;
+      if (y0 < 3.3 && h <= 1.5) ht('shop');   /* 1階の店先の帯・ひさし (バスの屋根の高さ): 当たると壁から外れて飛ぶ (hit.js)。上の大きい壁の看板・垂れ幕は止まる */
       box(L, w, h, 0.2, wx + nx * 0.12, gy + y0 + h / 2, wz + nz * 0.12, rot, c); if (band) box(L, w, h * 0.22, 0.22, wx + nx * 0.13, gy + y0 + h * 0.2, wz + nz * 0.13, rot, band);
-      if (awn) { const g = new THREE.BoxGeometry(w, 0.06, 1.3); g.rotateX(-0.28); g.translate(0, 0, 0.65); g.rotateY(rot); g.translate(wx, gy + y0 - 0.1, wz); const cc = col(awn), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([cc.r, cc.g, cc.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); dim.push(g); }
+      if (awn) { const g = new THREE.BoxGeometry(w, 0.06, 1.3); g.rotateX(-0.28); g.translate(0, 0, 0.65); g.rotateY(rot); g.translate(wx, gy + y0 - 0.1, wz); const cc = col(awn), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([cc.r, cc.g, cc.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); if (HT) g.userData.hit = HT; dim.push(g); }
     } else if (k === 'nobo') {
       const [, x0, z0, hd, n, gap, cols] = s, [nx, nz] = nrm(hd), rot = Math.PI - hd * Math.PI / 180, tx = -nz, tz = nx;
       for (let i = 0; i < n; i++) { const x = x0 + tx * gap * i, z = z0 + tz * gap * i, gy = groundAt(x, z), [a, b] = panelCols(cols[i % cols.length]); ht('nobo');
@@ -9069,6 +9070,26 @@ function spotPadFrame() { let o = busLights, v = !!o; while (v && o && o !== sce
 /* 読み込みの最後に、全部の材質のシェーダーを先に組み立てておく (KHR_parallel_shader_compile で並列)。画面に直接描く分 (画質「低」) と、
    描画先 (RenderTarget) に描く分 (画質「中」「高」の後処理・運転席のミラー) はトーンマップと色空間が違うので別のシェーダーになる。
    前は運転席に変えた時に約160個、画質が上がった時に約90個をその場で組み立てて止まっていた。スマホは画面に直接描く分だけ */
+/* 描画先 (画質「中」「高」・ミラー) の分 (rt) と、光を一部しか使わない描画の分を、使う前に組み立てる。映り込みの立方体 (liveEnvStep、layer 5) と水面の鏡 (water.js、layer 7) は
+   カメラの layer に太陽などの光が無いので、光も影も無い別のシェーダになる。これが画質を「中」へ上げた時・水の近くへ来た時に 80本ほど一度に組み立てられて 1秒ほど止まっていた。
+   その layer に入る物 (liveEnvStep・waterReflScan と同じ選び方) だけを組み立てる。hit.js の準備ができた後 (草・壁の穴の材質が変わる) にもう一度呼ぶ */
+function shaderComp(cam, keep) { const off = []; scene.traverse(o => { if (o.material && (!(o.geometry && o.geometry.attributes) || keep && !keep(o))) { off.push([o, o.material]); o.material = null; } }); try { return renderer.compileAsync(scene, cam); } finally { for (const [o, m] of off) o.material = m; } }
+function shaderWarmMore(what) {
+  if (MOB) return Promise.resolve(); const t0 = performance.now(), n0 = renderer.info.programs.length, rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(), ps = [];
+  const col = new Set(colliders), _s = new THREE.Vector3(), rad = o => { const g = o.geometry; if (!g || !g.attributes || !g.attributes.position) return 0; if (!g.boundingSphere) g.computeBoundingSphere(); return g.boundingSphere ? g.boundingSphere.radius * o.getWorldScale(_s).x : 0; };
+  const big = r => o => col.has(o) || o.isMesh && !o.isInstancedMesh && !o.userData.shProxyMesh && !o.userData.water && rad(o) > r;
+  renderer.setRenderTarget(rt);
+  try { scene.updateMatrixWorld(true);
+    for (const w of what.split(',')) {
+      if (w === 'rt') { ps.push(shaderComp(camera)); continue; }
+      if (w === 'cv') { renderer.setRenderTarget(null); try { ps.push(shaderComp(camera)); } finally { renderer.setRenderTarget(rt); } continue; }   /* 画面へ直接 (画質「低」) */
+      const L = w === 'l5' ? 5 : typeof WATER !== 'undefined' ? WATER.LAYER : 7, c = new THREE.PerspectiveCamera(); c.layers.set(L);
+      const k = w === 'l5' ? big(120) : (o => o.userData.wRefl || big(40)(o)); ps.push(shaderComp(c, k)); } }
+  catch (e) { console.warn('shaderWarmMore', e); }
+  finally { renderer.setRenderTarget(prev); }
+  return Promise.all(ps.map(p => Promise.resolve(p).catch(() => {}))).finally(() => { rt.dispose(); console.log('shaderWarmMore ' + what + ' ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms'); });
+}
+{ let done = false; const iv = setInterval(() => { if (done) return; const H = window.__hit; if (H && H.ready) { done = true; clearInterval(iv); if (state === 'menu') setTimeout(() => shaderWarmMore('cv,rt,l5,l7'), 500); } }, 1000); }   /* 走っている間は組み立てない (一度に組み立てると 0.4秒ほど止まる。使う時に1本ずつの方がまし) */
 async function shaderWarm() {
   spotPadFrame(); if (typeof hitSpark === 'function' && window.__hit && !window.__hit.spk) hitSpark(0, -1e4, 0, 0, 0, 0);   /* 火花の光 (hit.js が最初のフレームで置く PointLight) も先に置いて、光の数を走る時と同じにする */
   scene.updateMatrixWorld(true); const t0 = performance.now(), n0 = renderer.info.programs.length;
@@ -9077,7 +9098,8 @@ async function shaderWarm() {
   await comp();
   /* 描画先に描く分 (画質「中」「高」・ミラー) は読み込みの後 (メニューが出て 2.5秒後) に組み立てる。最初は画質「低」(自動) なので、読み込み中には要らない (読み込みが約1秒短くなる) */
   if (!MOB && HQ) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }   /* 画質「中」「高」を選んである時は最初から要るので今 */
-  else if (!MOB) setTimeout(() => { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { scene.updateMatrixWorld(true); p = comp(); } catch (e) { console.warn('shaderWarm rt', e); } finally { renderer.setRenderTarget(prev); } Promise.resolve(p).catch(() => {}).finally(() => rt.dispose()); }, 2500);
+  else if (!MOB) setTimeout(() => { shaderWarmMore('rt,l5,l7'); }, 2500);
+  if (!MOB && HQ) setTimeout(() => { shaderWarmMore('l5,l7'); }, 2500);
   console.log('shaderWarm ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms');
 }
 /* 遠くの小物の InstancedMesh をインスタンスごとに省く (imCull): 街じゅうに散らばった小物 (室外機・自転車・植木鉢・ボラードなど) は1つの InstancedMesh で
@@ -11438,7 +11460,7 @@ function npcBike(p, dt) {
     else N.mode = ''; }
   N.o += (want - N.o) * Math.min(1, dt * (want ? 3 : 1)); N.slow += (slow - N.slow) * Math.min(1, dt * 4);
   if (N.slow < 0.99) p.s -= p.sp * p.dir * dt * (1 - N.slow);   /* ブレーキ */
-  const nx = p.x + N.px * N.o, nz = p.z + N.pz * N.o; if (!pplBlocked(nx, nz)) { p.x = nx; p.z = nz; p.y = pplFloorY(p.x, p.z, false); }
+  if (Math.abs(N.o) > 0.01) { const nx = p.x + N.px * N.o, nz = p.z + N.pz * N.o; if (!pplBlocked(nx, nz)) { p.x = nx; p.z = nz; p.y = pplFloorY(p.x, p.z, false); } }   /* ずれが 1cm 未満なら建物の当たりを調べない (毎フレーム全部の自転車で調べていて重かった) */
   if (N.wob > 0) { N.wob -= dt; p.roll = (p.roll || 0) + Math.sin(N.wob * 18) * 0.06; }   /* 驚いてふらつく */
 }
 function pplStepWalker(a, dt, all) {
@@ -19825,6 +19847,7 @@ const HIT = {
     mirror: { mat: 'metal', v: 1.2, slow: 0.04, mode: 'tip' },
     tate: { mat: 'plastic', v: 0.8, slow: 0.03, mode: 'tip' },
     nobo: { mat: 'cloth', v: 0.3, slow: 0.005, mode: 'tip' },
+    shop: { mat: 'metal', v: 0.8, slow: 0.03, mode: 'fly' },   /* 店先の帯・ひさし・低い袖看板 (app.js SHOP_SIGNS): 壁から外れて飛ぶ */
     bike: { mat: 'metal', v: 0.5, slow: 0.02, mode: 'fly' },
     pot: { mat: 'pot', v: 0.5, slow: 0.03, mode: 'fly' },
     gomi: { mat: 'plastic', v: 0.5, slow: 0.02, mode: 'fly' },
