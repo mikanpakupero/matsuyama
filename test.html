@@ -6815,7 +6815,7 @@ function buildStreetLamps() {
   // 地面の起伏に沿わせた光だまり (平板だと地面に食い込んで四角く欠ける)
   /* 灯の色: 中心部の幹線はほとんど白い LED、裏通りにはオレンジのナトリウム灯が残る (位置から決める) */
   const lampCol = pts.map(([x, z, a, po]) => (Math.abs(Math.sin(x * 0.731 + z * 1.913) * 9173.13) % 1) < po ? [1.0, 0.56, 0.2] : [0.86, 0.92, 1.0]);
-  { const R = 14, N = 8, pos = [], uv = [], idx = [], col = [];
+  { const R = 14, N = 4, pos = [], uv = [], idx = [], col = [];   /* 1灯 4x4 升 (7m)。前の 8x8 は約8000灯で 100万三角形 */
     pts.forEach(([x, z, a], li) => { const px = x + Math.sin(a) * 1.4, pz = z + Math.cos(a) * 1.4, b = pos.length / 3;
       for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const u = i / N, v = j / N, X = px + (u - 0.5) * 2 * R, Z = pz + (v - 0.5) * 2 * R; pos.push(X, groundAt(X, Z) + 0.32, Z); uv.push(u, v); col.push(...lampCol[li]); }
       for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = b + j * (N + 1) + i; idx.push(q, q + N + 1, q + 1, q + 1, q + N + 1, q + N + 2); } });
@@ -8797,7 +8797,7 @@ function applyNight() {
   winUniforms.uNight.value = n >= 1 ? 1.0 : n * 0.4;
   if (lampHeads) { const C = new THREE.Color(), cs = lampHeads.userData.cols; if (cs) { /* 夕方 (日の入り前) は明るさのセンサーで早めに点く灯だけ (3割ほど、少し暗め)。夜は全部 */
     cs.forEach((c, i) => { const k = n >= 1 ? 2.4 : n > 0.2 && (Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1) < 0.3 ? 1.5 : 0; lampHeads.setColorAt(i, k ? C.setRGB(c[0] * k, c[1] * k, c[2] * k) : C.setRGB(0.09, 0.09, 0.09)); }); lampHeads.instanceColor.needsUpdate = true; } else lampHeads.material.color.set(n > 0.2 ? 0xffe2b0 : 0x555555); }
-  if (lampPools) lampPools.material.opacity = n >= 1 ? 0.1 : 0;   /* 夕方はまだ明るく路面に光だまりは見えない (点いていない灯の下にも出てしまう)。照らす光は LVLAMP、これは灯の真下の少しのにじみだけ */
+  if (lampPools) { lampPools.material.opacity = n >= 1 ? 0.1 : 0; lampPools.visible = n >= 1; }   /* 見えない時 (昼・夕方) は描かない (透明でも全部の三角形を描いていた) */   /* 夕方はまだ明るく路面に光だまりは見えない (点いていない灯の下にも出てしまう)。照らす光は LVLAMP、これは灯の真下の少しのにじみだけ */
   LVFS.lb[0] = n >= 1 ? 1 : 0;   /* 夜の街灯の明かり (LVLAMP) */
   nightSky.visible = n >= 1; sky.visible = n < 1;
   for (const m of nightGlowMats) { const k = m.userData.nightK ?? 1; if (m.isMeshBasicMaterial) { m.visible = n >= 0.5 || !m.userData.nightOnly; m.opacity = (m.userData.op ?? 1) * (n >= 1 ? 1 : n); } else m.emissiveIntensity = (n >= 1 ? 1 : n * 0.3) * k; }
@@ -9045,7 +9045,41 @@ async function shaderWarm() {
   if (!MOB) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }
   console.log('shaderWarm ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms');
 }
-function renderFrame() { fzPaintStep(state === 'menu' || state === 'pause' ? 24 : 4);   /* 外壁の絵を少しずつ描き足す (FZQ) */ waterFrame(); spotPadFrame(); brefFrame(); lvfsFrame(); updateTreesLOD(performance.now()); updateGrass(); updateFarCull(); cockpitPreRender(); fz3dFrame(); if (typeof housesFrame === 'function') housesFrame(); if (typeof moatPreRender === 'function') moatPreRender();   /* お堀の映り込み (moat.js) */
+/* 遠くの小物の InstancedMesh をインスタンスごとに省く (imCull): 街じゅうに散らばった小物 (室外機・自転車・植木鉢・ボラードなど) は1つの InstancedMesh で
+   街全体を毎フレーム全部描いていた (三角形 約350万)。カメラから IMC_R m 以内のインスタンスだけを前に詰めて count を減らす。影の描画も同じ count を使う。
+   対象: 動かない (2秒間行列が変わらない)・全部使っている・1個が小さい (半径 8m 未満)・インスタンスごとの別の属性が無い物。
+   hit.js が持つ物 (倒れる柱など。番号で動かす)・木・遠景 (far*) は対象外。ほかの処理が後から行列を書き換えたら、元に戻して対象から外す */
+const IMC = { list: [], seen: new Map(), t: -1e9, px: 1e9, pz: 1e9, i: 0, on: true }; window.__imc = IMC;
+function imcScan() {
+  const H = window.__hit; if (!H || !H.ready) return; const own = new Set(), add = o => { if (o) own.add(o); };
+  for (const it of H.items || []) { add(it.mesh); for (const p of it.parts || []) { add(p.mesh); add(p.im); add(p.obj); } }
+  if (H.merged) for (const e of H.merged.values()) for (const p of e.parts || []) add(p.mesh);
+  const treeM = new Set(typeof TREES !== 'undefined' && TREES.mat ? TREES.mat : []);
+  scene.traverse(o => { if (!o.isInstancedMesh || o.userData.imc !== undefined) return;
+    const g = o.geometry, n = o.instanceMatrix.count, prev = IMC.seen.get(o);
+    if (own.has(o) || o.userData.hit || /^far/.test(o.name) || treeM.has(o.material) || n < 64 || o.count !== n || o.isSkinnedMesh || Object.values(g.attributes).some(a => a.isInstancedBufferAttribute) || g.morphAttributes.position) { o.userData.imc = null; return; }
+    if (!g.boundingSphere) g.computeBoundingSphere(); if (!g.boundingSphere || g.boundingSphere.radius > 8) { o.userData.imc = null; return; }
+    const v = o.instanceMatrix.version + ':' + (o.instanceColor ? o.instanceColor.version : 0);
+    if (prev !== v) { IMC.seen.set(o, v); return; }   /* 2秒後にもう一度見て、変わっていなければ対象にする */
+    o.updateMatrixWorld(true); const W = o.matrixWorld.elements, A = o.instanceMatrix.array, xs = new Float32Array(n), zs = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = A[i * 16 + 12], y = A[i * 16 + 13], z = A[i * 16 + 14]; xs[i] = W[0] * x + W[4] * y + W[8] * z + W[12]; zs[i] = W[2] * x + W[6] * y + W[10] * z + W[14]; }
+    o.userData.imc = { m: A.slice(), c: o.instanceColor ? o.instanceColor.array.slice() : null, xs, zs, n, ver: -1, cver: -1 }; IMC.list.push(o); });
+}
+function imcRestore(o) { const E = o.userData.imc; o.instanceMatrix.array.set(E.m); o.instanceMatrix.needsUpdate = true; if (E.c) { o.instanceColor.array.set(E.c); o.instanceColor.needsUpdate = true; } o.count = E.n; o.boundingSphere = null; o.userData.imc = null; }
+function updateImCull() {
+  if (!IMC.on) return; const now = performance.now(); if (now - IMC.t > 2000) { IMC.t = now; imcScan(); }
+  const P = camera.position, moved = Math.hypot(P.x - IMC.px, P.z - IMC.pz) > 12; if (moved) { IMC.px = P.x; IMC.pz = P.z; IMC.i = 0; }
+  const R = FAR_CULL + 60, R2 = R * R, t0 = performance.now();
+  /* 動いた後に、1フレーム 1.2ms までずつ詰め直す */
+  while (IMC.i < IMC.list.length && performance.now() - t0 < 1.2) { const o = IMC.list[IMC.i++], E = o.userData.imc; if (!E) continue;
+    if (E.ver >= 0 && (o.instanceMatrix.version !== E.ver || (o.instanceColor && o.instanceColor.version !== E.cver))) { imcRestore(o); continue; }   /* ほかの処理が書き換えた */
+    const A = o.instanceMatrix.array, C = o.instanceColor ? o.instanceColor.array : null; let k = 0;
+    for (let i = 0; i < E.n; i++) { const dx = E.xs[i] - IMC.px, dz = E.zs[i] - IMC.pz; if (dx * dx + dz * dz > R2) continue;
+      A.set(E.m.subarray(i * 16, i * 16 + 16), k * 16); if (C) C.set(E.c.subarray(i * 3, i * 3 + 3), k * 3); k++; }
+    o.instanceMatrix.needsUpdate = true; if (C) o.instanceColor.needsUpdate = true;
+    o.count = k; o.boundingSphere = null; E.ver = o.instanceMatrix.version; E.cver = C ? o.instanceColor.version : 0; }
+}
+function renderFrame() { fzPaintStep(state === 'menu' || state === 'pause' ? 24 : 4);   /* 外壁の絵を少しずつ描き足す (FZQ) */ waterFrame(); spotPadFrame(); brefFrame(); lvfsFrame(); updateTreesLOD(performance.now()); updateGrass(); updateFarCull(); updateImCull(); cockpitPreRender(); fz3dFrame(); if (typeof housesFrame === 'function') housesFrame(); if (typeof moatPreRender === 'function') moatPreRender();   /* お堀の映り込み (moat.js) */
   /* 影の描き直し: 影は街の物をもう1回描くので重い。中は2フレームに1回、低は3フレームに1回だけ描き直す */
   qualAuto(performance.now()); if (MOB) mobSweep(performance.now());
   liveEnvStep();
@@ -16366,7 +16400,7 @@ async function buildFar() {
   }
   /* 郊外の木 (航空写真の濃い緑の所): 低い多面体の茂み。幹は遠くて見えないので省く */
   if (TR.length) {
-    const tg = new THREE.IcosahedronGeometry(1, 1); tg.deleteAttribute('uv');
+    const tg = new THREE.IcosahedronGeometry(1, 0); tg.deleteAttribute('uv');   /* 20面 (前は 80面 x 8400本で 67万三角形。遠いので差は見えない) */
     const tm = new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true, envMapIntensity: 0.4 }); farHaze(tm, FAR.plainK);
     const ti = new THREE.InstancedMesh(tg, tm, TR.length); const TC = [[0.2, 0.3, 0.15], [0.17, 0.26, 0.14], [0.24, 0.33, 0.17], [0.15, 0.22, 0.13], [0.27, 0.32, 0.18]];
     TR.forEach(([x, y, z, h, id], i) => { const r = h * (0.32 + hash(id, 3) * 0.12); qq.setFromAxisAngle(up, hash(id, 4) * 6.28);
