@@ -1134,13 +1134,15 @@ const LITE = (() => { const m = location.search.match(/[?&]lite=(-?[\d.]+),(-?[\
    ほかの面は建物の地色で塗っておいて、読み込みが終わった後にカメラに近い面から1フレームに数ミリ秒ずつ描き足す (fzPaintStep、renderFrame から)。
    ページを描き終えたら GPU に送り直す。前は全部の面を読み込み中に描いていて、読み込みの半分近く (約8〜20秒) がこれだった。
    test.html (スクショなどの道具) は前と同じに全部先に描く。?stream=1 で test.html でも後から描く、?stream=0 で index.html でも全部先に描く。スマホ・?lite は前と同じ */
-const FZQ = { on: false, R0: 400, jobs: [], pages: null, faces: null, specs: null, dirty: new Set(), sortT: -1e9, sx: 1e9, sz: 1e9, done: 0, t0: 0 };
+const FZQ = { on: false, R0: 170, jobs: [], pages: null, faces: null, specs: null, dirty: new Set(), sortT: -1e9, sx: 1e9, sz: 1e9, done: 0, t0: 0 };
 /* 何も描かない描画先: 立体の窓の面 (f.w3) は、窓の記録 (f.wins、facade3d.js の fzWinBuild が読み込み中に使う) だけ先に作り、絵は後で描く */
 const FZ_REC = new Proxy({}, { get: (o, k) => k in o ? o[k] : (o[k] = k === 'measureText' ? () => ({ width: 0 }) : String(k).startsWith('create') ? () => ({ addColorStop() {} }) : () => {}), set: () => true });
 function fzLater(f) { if (!FZQ.on || !f.o || !f.r) return false; const x = f.o[0] + f.r[0] * f.L / 2, z = f.o[1] + f.r[1] * f.L / 2; return (x - FZQ.x0) ** 2 + (z - FZQ.z0) ** 2 > FZQ.R0 * FZQ.R0; }
 function fzPaintStep(ms) {
   const Q = FZQ; if (!Q.jobs.length && !Q.dirty.size) return; const t0 = performance.now(), F = Q.faces;
-  const cx = camera.position.x, cz = camera.position.z, dc = fi => { const f = F[fi], x = f.o[0] + f.r[0] * f.L / 2 - cx, z = f.o[1] + f.r[1] * f.L / 2 - cz; return x * x + z * z; };
+  /* メニューの間はスタート地点 (動き出した時のカメラ) に近い面から描く (空撮のカメラに近い順だと、スタートの周りが後回しになる)。
+     読み込み中に本当に描くのはスタートから 170m 以内 (前は 400m、約3秒)。その先はメニューの間に近い順に描き足す */
+  const _mn = state === 'menu' && !(typeof GARAGE !== 'undefined' && GARAGE.on), cx = _mn ? Q.x0 : camera.position.x, cz = _mn ? Q.z0 : camera.position.z, dc = fi => { const f = F[fi], x = f.o[0] + f.r[0] * f.L / 2 - cx, z = f.o[1] + f.r[1] * f.L / 2 - cz; return x * x + z * z; };
   if (Q.jobs.length && (t0 - Q.sortT > 1500 || Math.hypot(cx - Q.sx, cz - Q.sz) > 80)) { Q.sortT = t0; Q.sx = cx; Q.sz = cz; const d = new Map(); for (const fi of Q.jobs) d.set(fi, dc(fi)); Q.jobs.sort((a, b) => d.get(b) - d.get(a)); }   /* 近いものが最後 (pop) */
   if (Q.jobs.length && dc(Q.jobs[Q.jobs.length - 1]) < 300 * 300) ms = Math.max(ms, 40);   /* 遠くへ飛んだ直後など、近くに描いていない面があれば急ぐ */
   while (Q.jobs.length && performance.now() - t0 < ms) { const fi = Q.jobs.pop(), f = F[fi], p = Q.pages[f.page]; fzInfoCur = f.px >= 4 ? p.info : null; const w = f.wins; f.wins = null; fzFace(p.g, p.gl, f, Q.specs[f.s]); if (w) f.wins = w; p.left--; Q.dirty.add(p); Q.done++; }
@@ -9078,16 +9080,19 @@ function shaderWarmMore(what) {
   if (MOB) return Promise.resolve(); const t0 = performance.now(), n0 = renderer.info.programs.length, rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(), ps = [];
   const col = new Set(colliders), _s = new THREE.Vector3(), rad = o => { const g = o.geometry; if (!g || !g.attributes || !g.attributes.position) return 0; if (!g.boundingSphere) g.computeBoundingSphere(); return g.boundingSphere ? g.boundingSphere.radius * o.getWorldScale(_s).x : 0; };
   const big = r => o => col.has(o) || o.isMesh && !o.isInstancedMesh && !o.userData.shProxyMesh && !o.userData.water && rad(o) > r;
-  renderer.setRenderTarget(rt);
-  try { scene.updateMatrixWorld(true);
-    for (const w of what.split(',')) {
-      if (w === 'rt') { ps.push(shaderComp(camera)); continue; }
-      if (w === 'cv') { renderer.setRenderTarget(null); try { ps.push(shaderComp(camera)); } finally { renderer.setRenderTarget(rt); } continue; }   /* 画面へ直接 (画質「低」) */
+  /* 一度に組み立てると 0.4〜0.5秒止まる (メニューが出てすぐ・動き出すまでのコマが重かった) → 物を 8 組に分け、1コマに 8ms ぶんずつ組み立てる。組み立てる物は前と同じ */
+  const objs = []; scene.traverse(o => { if (o.material) objs.push(o); }); const K = 8, part = new Map(); objs.forEach((o, i) => part.set(o, i % K));
+  const jobs = []; for (const w of what.split(',')) for (let q = 0; q < K; q++) jobs.push([w, q]);
+  const one = (w, q) => { const inQ = o => part.get(o) === q, pv = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt); try {
+      if (w === 'rt') { ps.push(shaderComp(camera, inQ)); return; }
+      if (w === 'cv') { renderer.setRenderTarget(null); ps.push(shaderComp(camera, inQ)); return; }   /* 画面へ直接 (画質「低」) */
       const L = w === 'l5' ? 5 : typeof WATER !== 'undefined' ? WATER.LAYER : 7, c = new THREE.PerspectiveCamera(); c.layers.set(L);
-      const k = w === 'l5' ? big(120) : (o => o.userData.wRefl || big(40)(o)); ps.push(shaderComp(c, k)); } }
-  catch (e) { console.warn('shaderWarmMore', e); }
-  finally { renderer.setRenderTarget(prev); }
-  return Promise.all(ps.map(p => Promise.resolve(p).catch(() => {}))).finally(() => { rt.dispose(); console.log('shaderWarmMore ' + what + ' ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms'); });
+      const k = w === 'l5' ? big(120) : (o => o.userData.wRefl || big(40)(o)); ps.push(shaderComp(c, o => inQ(o) && k(o))); }
+    catch (e) { console.warn('shaderWarmMore', e); }
+    finally { renderer.setRenderTarget(pv); } };
+  return new Promise(res => { const step = () => { const ts = performance.now(); scene.updateMatrixWorld(true); while (jobs.length && performance.now() - ts < 8) { const [w, q] = jobs.shift(); one(w, q); } if (jobs.length) setTimeout(step, 16); else res(); }; step(); })
+    .then(() => Promise.all(ps.map(p => Promise.resolve(p).catch(() => {})))).finally(() => { rt.dispose(); console.log('shaderWarmMore ' + what + ' ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms'); });
 }
 { let done = false; const iv = setInterval(() => { if (done) return; const H = window.__hit; if (H && H.ready) { done = true; clearInterval(iv); if (state === 'menu') setTimeout(() => shaderWarmMore('cv,rt,l5,l7'), 500); } }, 1000); }   /* 走っている間は組み立てない (一度に組み立てると 0.4秒ほど止まる。使う時に1本ずつの方がまし) */
 async function shaderWarm() {
@@ -11056,6 +11061,22 @@ async function loadPeople() {
 }
 
 /* ---- 姿勢の焼き込み ---- */
+/* 頂点の骨の変形 (applyBoneTransform と同じ計算) を配列のまま行う: 骨ごとに 骨の行列 × 逆行列 × bindMatrix を1回だけ作り、頂点は重みを掛けて足すだけ。
+   最後に matrixWorld × bindMatrixInverse。読み込み中の人の焼き込み (約0.3秒) を速くする。形式が違う時は false (前のやり方) */
+const _psk = new THREE.Matrix4(), _pskW = new THREE.Matrix4();
+function pplSkin(m, n, out, base) {
+  const g = m.geometry, P = g.attributes.position, SI = g.attributes.skinIndex, SW = g.attributes.skinWeight;
+  if (!SI || !SW || P.normalized || SW.normalized || P.itemSize !== 3 || SI.itemSize !== 4 || SW.itemSize !== 4) return false;
+  const ac = A => A.isInterleavedBufferAttribute ? [A.data.array, A.data.stride, A.offset] : [A.array, A.itemSize, 0], [p, ps, po] = ac(P), [si, ss, so] = ac(SI), [sw, ws, wo] = ac(SW);   /* 頂点ごとの値がまとめて1つの配列に入っている形 (interleaved) にも対応 */
+  const bs = m.skeleton.bones, inv = m.skeleton.boneInverses, nb = bs.length, M = new Float32Array(nb * 12);
+  for (let b = 0; b < nb; b++) { _psk.multiplyMatrices(bs[b].matrixWorld, inv[b]).multiply(m.bindMatrix); const e = _psk.elements; M.set([e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10], e[12], e[13], e[14]], b * 12); }
+  const F = _pskW.multiplyMatrices(m.matrixWorld, m.bindMatrixInverse).elements;
+  for (let i = 0; i < n; i++) { const q = i * ps + po, x = p[q], y = p[q + 1], z = p[q + 2]; let sx = 0, sy = 0, sz = 0;
+    for (let j = 0; j < 4; j++) { const w = sw[i * ws + wo + j]; if (w === 0) continue; const o = si[i * ss + so + j] * 12;
+      sx += w * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]); sy += w * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]); sz += w * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]); }
+    const k = (base + i) * 3; out[k] = F[0] * sx + F[4] * sy + F[8] * sz + F[12]; out[k + 1] = F[1] * sx + F[5] * sy + F[9] * sz + F[13]; out[k + 2] = F[2] * sx + F[6] * sy + F[10] * sz + F[14]; }
+  return true;
+}
 function pplBake(name, gltf, cfg) {
   const root = gltf.scene, clips = gltf.animations, clip = re => clips.find(c => re.test(c.name));
   const cw = clip(/_Walk$/), ci = clip(/_Idle$/), cs = clip(/_Sitting$/); if (!cw || !ci) return null;
@@ -11084,7 +11105,7 @@ function pplBake(name, gltf, cfg) {
   /* アニメで動かない骨にも曲げを足すので、姿勢ごとに骨を最初の形に戻す */
   const rest = []; root.traverse(q => { if (q.isBone) rest.push([q, q.position.clone(), q.quaternion.clone(), q.scale.clone()]); });
   const pose = (c, t, mod) => { for (const [b, p, q, s] of rest) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); } mixer.stopAllAction(); const a = mixer.clipAction(c); a.reset(); a.play(); mixer.setTime(t); root.updateMatrixWorld(true); if (mod) { mod(); root.updateMatrixWorld(true); } };
-  const sample = out => { for (const { m, base, n } of parts) { m.skeleton.update(); const P = m.geometry.attributes.position; for (let i = 0; i < n; i++) { v.fromBufferAttribute(P, i); m.applyBoneTransform(i, v); v.applyMatrix4(m.matrixWorld); out[(base + i) * 3] = v.x; out[(base + i) * 3 + 1] = v.y; out[(base + i) * 3 + 2] = v.z; } }
+  const sample = out => { for (const { m, base, n } of parts) { m.skeleton.update(); const P = m.geometry.attributes.position; if (pplSkin(m, n, out, base)) continue; for (let i = 0; i < n; i++) { v.fromBufferAttribute(P, i); m.applyBoneTransform(i, v); v.applyMatrix4(m.matrixWorld); out[(base + i) * 3] = v.x; out[(base + i) * 3 + 1] = v.y; out[(base + i) * 3 + 2] = v.z; } }
     for (const { b, L, base, n } of accs) for (let i = 0; i < n; i++) { v.set(L[i * 3], L[i * 3 + 1], L[i * 3 + 2]).applyMatrix4(b.matrixWorld); out[(base + i) * 3] = v.x; out[(base + i) * 3 + 1] = v.y; out[(base + i) * 3 + 2] = v.z; } };   /* 小物は骨に付けて動かす */
   const wp = b => b.getWorldPosition(new THREE.Vector3());
   /* 前向きを +z に (つま先が足首より前) */
@@ -11334,9 +11355,10 @@ function pplOnMedian(bx, bz, nx, nz, o) {
   return false;
 }
 function pplCands(R) {
-  const L = []; let tot = 0; const gx = Math.floor(R.x / 60), gz = Math.floor(R.z / 60), n = Math.ceil(PPL_R / 60);
-  for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (const ci of PPL.cgrid.get((gx + a) + ',' + (gz + b)) || []) { const c = PPL.chunks[ci]; if (Math.hypot(c.x - R.x, c.z - R.z) > PPL_R || !pplChunkOk(c)) continue; tot += c.dens * (1 + Math.max(0, c.dens - 0.5) * 0.9) * (c.s1 - c.s0) * (PPL.heavy ? (PPL.ways[c.w].arc ? 1 : 0.45) : 1) * pplTimeK(PPL.ways[c.w]); L.push([tot, ci]); }   /* 強い雨の間は外を歩く人が減り、アーケードに寄る */   /* 繁華街ほど人が詰まる (昼の大街道・銀天街は 20m に十数人) */
-  PPL.cand = L; PPL.candTot = tot; PPL.candAt = { x: R.x, z: R.z };
+  /* まだ調べていない区間 (pplChunkOk は1回目だけ重い) は1コマ 6ms まで。残りは次のコマで続ける (メニューが出てすぐのコマで約0.4秒止まっていた) */
+  const L = []; let tot = 0, part = false; const gx = Math.floor(R.x / 60), gz = Math.floor(R.z / 60), n = Math.ceil(PPL_R / 60), t0 = performance.now();
+  for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (const ci of PPL.cgrid.get((gx + a) + ',' + (gz + b)) || []) { const c = PPL.chunks[ci]; if (Math.hypot(c.x - R.x, c.z - R.z) > PPL_R) continue; if (c.ok === undefined && performance.now() - t0 > 6) { part = true; continue; } if (!pplChunkOk(c)) continue; tot += c.dens * (1 + Math.max(0, c.dens - 0.5) * 0.9) * (c.s1 - c.s0) * (PPL.heavy ? (PPL.ways[c.w].arc ? 1 : 0.45) : 1) * pplTimeK(PPL.ways[c.w]); L.push([tot, ci]); }   /* 強い雨の間は外を歩く人が減り、アーケードに寄る */   /* 繁華街ほど人が詰まる (昼の大街道・銀天街は 20m に十数人) */
+  PPL.cand = L; PPL.candTot = tot; PPL.candAt = { x: R.x, z: R.z }; PPL.candPart = part;   /* 途中なら次のコマでもう一度 (candPart) */
   PPL.target = Math.min(PPL_POOL, Math.round(tot * 0.055 * (pplNight() ? 0.45 : 1) * (MOB ? MOB_K.ppl : 1)));
 }
 /* 時間帯ごとの人の多さ (道の種類ごとの重み): 朝は通勤・通学で幹線の歩道と住宅地の道が多く、店の開く前のアーケードは少ない。
@@ -11388,22 +11410,23 @@ function pplFloorY(x, z, arc) {
 }
 /* 描いている床の本当の高さ: 上の計算 (y) の近く (+0.6〜-0.9m) で、平たくて広い面 (車道・歩道・アーケードの床・広場の舗装) だけに真下へ ray を当てる。
    0.5m 格子でおぼえるので、1人あたり数秒に1回だけ。歩道の続きがアーケードの床に入る所・広場の段などで 30cm 埋まっていたのを直す */
-const _psC = new Map(), _psRc = new THREE.Raycaster(), _psDn = new THREE.Vector3(0, -1, 0), _psO = new THREE.Vector3(); let _psG = null, _psN = 0, _psF = -1; _psRc.firstHitOnly = true;
+const _psC = new Map(), _psRc = new THREE.Raycaster(), _psDn = new THREE.Vector3(0, -1, 0), _psO = new THREE.Vector3(); let _psG = null, _psN = 0, _psF = -1, _psB = 0; _psRc.firstHitOnly = true;
 function pplSurfY(x, z, y) {
   const key = Math.round(x * 2) * 100003 + Math.round(z * 2); const c = _psC.get(key); if (c !== undefined) return c === null ? y : c;
   /* 面の一覧を 50m 格子に分けておく (1本の ray で近くの面だけ見る) */
   if (!_psG) { const t0 = performance.now(); _psG = new Map(); const bb = new THREE.Box3(), sz = new THREE.Vector3(); scene.traverse(o => { if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || !o.geometry || !o.geometry.attributes.position || o.material && o.material.transparent) return; if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); bb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld); bb.getSize(sz); if (sz.x * sz.z < 60) return;
     const tri = (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;   /* ray は BVH (three-mesh-bvh) のある形か、三角形の少ない形だけ (大きい形を総当たりすると重い) */
-    if (!o.geometry.boundsTree && tri < 250000 && o.geometry.computeBoundsTree) o.geometry.computeBoundsTree();   /* 歩道・広場の舗装・アーケードの床 (はじめの1回だけ作る) */
-    if (!o.geometry.boundsTree) return;   /* BVH の無い形を総当たりすると 1本 3ms かかった */
     const x0 = Math.floor(bb.min.x / 50), x1 = Math.floor(bb.max.x / 50), z0 = Math.floor(bb.min.z / 50), z1 = Math.floor(bb.max.z / 50); if ((x1 - x0 + 1) * (z1 - z0 + 1) > 4000) return;
+    if (!o.geometry.boundsTree && !(tri < 250000 && o.geometry.computeBoundsTree)) return;   /* BVH の無い形を総当たりすると 1本 3ms かかった */
+    /* 歩道・広場の舗装・アーケードの床の BVH は、その場所で初めて光線を当てる時に作る (前は読み込み中に全部作って約0.35秒) */
     for (let a = x0; a <= x1; a++) for (let b = z0; b <= z1; b++) { const k = a * 10007 + b; let L = _psG.get(k); if (!L) _psG.set(k, L = []); L.push(o); } });
     if (location.pathname.includes('test')) console.log('[t] pplSurf build', Math.round(performance.now() - t0), 'ms'); }
   /* 1フレームに 15本まで (まだ測っていない所は上の計算のまま。次のフレーム以降に測る) */
-  if (_psF !== PPL.t) { _psF = PPL.t; _psN = 0; } if (++_psN > 15) return y;
+  if (_psF !== PPL.t) { _psF = PPL.t; _psN = 0; _psB = 0; } if (++_psN > 15) return y;
   if (_psC.size > 300000) _psC.clear();
   const L = _psG.get(Math.floor(x / 50) * 10007 + Math.floor(z / 50)); let r = null;
-  if (L) { _psRc.set(_psO.set(x, y + 0.6, z), _psDn); _psRc.far = 1.5; const h = _psRc.intersectObjects(L, false)[0]; if (h) r = h.point.y; }
+  if (L) { for (const o of L) if (!o.geometry.boundsTree) { if (_psB > 10) return y; const t = performance.now(); o.geometry.computeBoundsTree(); _psB += performance.now() - t; }   /* 1フレームに BVH 作りは約10ms まで。超えたら次のフレームに測る */
+    _psRc.set(_psO.set(x, y + 0.6, z), _psDn); _psRc.far = 1.5; const h = _psRc.intersectObjects(L, false)[0]; if (h) r = h.point.y; }
   _psC.set(key, r); return r === null ? y : r;
 }
 /* ---------------- 歩く人・自転車が自分の車に反応する (npcThreatUpdate / npcWalker / npcBike) ----------------
@@ -11562,7 +11585,7 @@ function updatePeople(dt) {
   const rain = typeof WX !== 'undefined' ? +WX.rain || 0 : 0; PPL.wet = rain; PPL.uf = PPL.uf || 0;
   if (rain > 0.15) PPL.uf = Math.min(0.88, PPL.uf + dt * 0.35); else if (rain < 0.05) PPL.uf = Math.max(PPL.uf > 0.1 ? 0.1 : 0, PPL.uf - dt * (PPL.uf > 0.1 ? 0.026 : 0.004));
   const heavy = rain > 0.6;
-  if (jump || heavy !== !!PPL.heavy || PPL.candTk !== curTime || Math.hypot(R.x - PPL.candAt.x, R.z - PPL.candAt.z) > 30) { PPL.heavy = heavy; PPL.candTk = curTime; pplCands(R); }   /* 時間帯を変えたら人の多さも変える */
+  if (jump || PPL.candPart || heavy !== !!PPL.heavy || PPL.candTk !== curTime || Math.hypot(R.x - PPL.candAt.x, R.z - PPL.candAt.z) > 30) { PPL.heavy = heavy; PPL.candTk = curTime; pplCands(R); }   /* 時間帯を変えたら人の多さも変える */
   npcThreatUpdate(dt);
   if (PPL.blob) PPL.blob.n = 0;
   /* 歩く人: 目標の人数にそろえる (増やすときは見えない所に出す) */
@@ -17887,6 +17910,10 @@ function fzWinAdd(list) {
 }
 function fzWinBuild(head) {
   const t0 = performance.now(), rc = new THREE.Raycaster(); rc.firstHitOnly = true; rc.far = 6;
+  // 光線は最長6mなので、線分のXZ範囲とYに箱が触れる建物だけ調べる（結果は同じ・20m格子で候補を絞る）
+  const _G = 20, _cg = new Map(); let _cOk = Array.isArray(colliders); if (_cOk) for (const o of colliders) { const g = o.geometry; if (!g || !g.isBufferGeometry || o.isInstancedMesh) { _cOk = false; break; } if (!g.boundingBox) g.computeBoundingBox(); const b = g.boundingBox.clone().applyMatrix4(o.matrixWorld); o.userData._fzB = b; for (let a = Math.floor(b.min.x / _G); a <= Math.floor(b.max.x / _G); a++) for (let c = Math.floor(b.min.z / _G); c <= Math.floor(b.max.z / _G); c++) { const k = a * 65536 + c; let L = _cg.get(k); if (!L) _cg.set(k, L = []); L.push(o); } }
+  const rcCols = () => { if (!_cOk) return colliders; const O = rc.ray.origin, D = rc.ray.direction, e = 0.05, x0 = Math.min(O.x, O.x + D.x * rc.far) - e, x1 = Math.max(O.x, O.x + D.x * rc.far) + e, z0 = Math.min(O.z, O.z + D.z * rc.far) - e, z1 = Math.max(O.z, O.z + D.z * rc.far) + e, S = new Set();
+    for (let a = Math.floor(x0 / _G); a <= Math.floor(x1 / _G); a++) for (let c = Math.floor(z0 / _G); c <= Math.floor(z1 / _G); c++) { const L = _cg.get(a * 65536 + c); if (L) for (const o of L) { const b = o.userData._fzB; if (b.max.x >= x0 && b.min.x <= x1 && b.max.z >= z0 && b.min.z <= z1 && b.max.y >= O.y - e && b.min.y <= O.y + e) S.add(o); } } return colliders.filter(o => S.has(o)); };
   const cells = new Map(), C = 200, col = new THREE.Color(), lin = c => (col.set(c), [col.r, col.g, col.b]);
   const push = (key, rec) => { if (!cells.has(key)) cells.set(key, []); cells.get(key).push(rec); };
   /* 同じ建物の同じ平面の壁は PLATEAU では何枚もの面に分かれている (面ごとに窓の並びがずれ、面の三角形からはみ出した窓が落ちて空きができていた)。
@@ -17901,10 +17928,10 @@ function fzWinBuild(head) {
     const refU = u => (f.o[0] + f.r[0] * u - ref.o[0]) * ref.r[0] + (f.o[1] + f.r[1] * u - ref.o[1]) * ref.r[1];
     const rx = f.r[0], rz = f.r[1], nx = -rz, nz = rx;
     const ds = []; for (let i = 0, st = Math.max(1, Math.floor(f.wins.length / 6)); i < f.wins.length && ds.length < 6; i += st) { const w = f.wins[i], u = (w.c0 + w.c1) / 2, y = w.y0 - 0.3;
-      rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * 3, f.by + y, f.o[1] + rz * u + nz * 3), new THREE.Vector3(-nx, 0, -nz)); const h = rc.intersectObjects(colliders, false)[0]; if (h) ds.push(3 - h.distance); }
+      rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * 3, f.by + y, f.o[1] + rz * u + nz * 3), new THREE.Vector3(-nx, 0, -nz)); const h = rc.intersectObjects(rcCols(), false)[0]; if (h) ds.push(3 - h.distance); }
     ds.sort((a, b) => a - b); const doff = ds.length ? Math.max(-1.0, Math.min(1.0, ds[ds.length >> 1])) : 0;
     /* となりの建物にくっついた面 (妻壁): 壁の少し外から外へ光線を当て、2.5m 以内に別の壁があれば窓は付けない (本物の妻壁に窓はない) */
-    { let hit = 0, tot = 0; const ys = [f.T * 0.35, f.T * 0.7]; for (const u of [f.L * 0.2, f.L * 0.5, f.L * 0.8]) for (const y of ys) { tot++; rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * (doff + 0.4), f.by + y, f.o[1] + rz * u + nz * (doff + 0.4)), new THREE.Vector3(nx, 0, nz)); rc.far = 2.5; if (rc.intersectObjects(colliders, false)[0]) hit++; } rc.far = 6;
+    { let hit = 0, tot = 0; const ys = [f.T * 0.35, f.T * 0.7]; for (const u of [f.L * 0.2, f.L * 0.5, f.L * 0.8]) for (const y of ys) { tot++; rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * (doff + 0.4), f.by + y, f.o[1] + rz * u + nz * (doff + 0.4)), new THREE.Vector3(nx, 0, nz)); rc.far = 2.5; if (rc.intersectObjects(rcCols(), false)[0]) hit++; } rc.far = 6;
       if (hit >= tot * 0.5) { FZWIN.party = (FZWIN.party || 0) + 1; continue; } }
     const wall = lin(fzCol(fzAge(sp, f.s).base, 0.92)), fh = sp.fh || 3.5;
     /* ベランダ (fzReliefIndex と同じ決め方: 床の線の高さ 0.75〜1.5m の帯) の奥の窓は、床からの掃き出し窓にする (手すりの裏に腰窓が半分見えないように) */
