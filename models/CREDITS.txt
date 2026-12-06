@@ -40,3 +40,8 @@ alphard10: "2006 Toyota Alphard" by Jean Wally's™ (JeanWallace10) - CC Attribu
 2026-12-05: 実在しない車種のローポリ (cars.dat の q_compact・q_sedan・q_suv・q_van) も一般車から外した。走る車は実在の車種の模型だけ。アクティ (acty_van・acty_truck) も外した。
 himedic: "Japanese Ambulance Van" by Pavel Gorbachev (paul_sawyer_11) - CC Attribution 4.0 - https://sketchfab.com/3d-models/japanese-ambulance-van-8785bdc40ea64f19907bcefe86aabb11 (tools/glb_stretch.mjs で、実車 (全長 5600・全幅 1895・全高 2510mm、ホイールベース 3110mm) に合わせて軸の間と後ろを少し伸ばし屋根を高くした)
 crown_sdx: "Toyota Crown Super Deluxe Mild Hybrid" by Andrasfi Games (andrasfi1027) - CC Attribution 4.0 - https://sketchfab.com/3d-models/toyota-crown-super-deluxe-mild-hybrid-6e357d856df44d98a615cac1d0c30b56 (トヨタのマーク・ボンネットの飾り・ナンバーの番号・メーターの上の文字を外した。タクシー (屋根の行灯はゲームで付ける) と自家用車に使う)
+
+2026-12-06: 手配度の追っ手 (site/air.dat.wasm はドローンで星3、site/air5.dat.wasm はヘリと戦車で星5 になった時に読む。tools/build_air.mjs で面とテクスチャを減らした)
+air heli: "Sikorsky UH-60 Black Hawk" by helijah - CC Attribution - https://sketchfab.com/3d-models/ee81eb66006b4d8980d0cf9ff6304b69 (操縦席の中を外し、機体を自衛隊のオリーブドラブに塗り直し、機体名と作者の文字を消した。星5 の軍のヘリに使う)
+air drone: "Quadrocopter 2" by yanix - CC Attribution - https://sketchfab.com/3d-models/6885c5f1a68148e1b2b3a4f69b8b3d70 (星3〜 のドローンに使う)
+air tank: "Leopard 2 A6" by buh-late - CC Attribution - https://sketchfab.com/3d-models/7cb23d5322df4b409a880de635826067 (面を約 1/5 に減らし、色を自衛隊のオリーブドラブ寄りに。テクスチャに国の記章・文字は無い。星5 の戦車に使う)
