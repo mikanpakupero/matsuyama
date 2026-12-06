@@ -450,13 +450,22 @@ function mobSweep(now) {
   Object.assign(window.__mobile, { MOBF, swept: true, freedMB: +(MOBF.freed / 1e6).toFixed(1), freedN: MOBF.n });
 }
 let _mobQ = Promise.resolve();   /* スマホ: 写真を1枚ずつ読む (2048 四方を何十枚も同時に広げるとそれだけで 1GB 近くになる) */
+/* 画像のダウンロードは blob で受ける (本体の処理の手を借りずに裏で受け取るので、建物を組み立てて忙しい間も止まらない) */
+async function fetchBlob(url) { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return r.blob(); }
+const BMP_FAST = { imageOrientation: 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
 async function loadTex(url, expect) {
+  /* スマホの外壁写真: 先に 0.18 倍に縮めた物 (site/matl、tools/mob_atlas.mjs) を全部いっしょに読む。前は 2048 四方 (64枚で約22MB) を1枚ずつ落として広げて縮めていた (約20秒)。無ければ前のやり方 */
+  if (MOB && /^atlas_/.test(url) && MOB_K.photo === 0.18) { try { const bmp = await createImageBitmap(await fetchBlob('matl/' + url), BMP_FAST);
+      const t = new THREE.Texture(bmp); t.needsUpdate = true; t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); t.userData.mob = true;
+      t.onUpdate = () => { if (t.image && t.image.close) { const im = t.image; t.image = { width: im.width, height: im.height }; im.close(); } }; return t; } catch (e) { console.warn('matl', url, e); } }
   if (MOB && !/^aer/.test(url)) { const p = _mobQ.then(() => loadTex1(url, expect)); _mobQ = p.catch(() => {}); return p; }
   return loadTex1(url, expect);
 }
 async function loadTex1(url, expect) {
-  const bytes = await fetchBytes(url, expect);
-  let bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }), { imageOrientation: 'none' });
+  const bytes = PREF.has(url) ? new Blob([await fetchBytes(url, expect)], { type: 'image/jpeg' }) : await fetchBlob(url);
+  /* premultiplyAlpha・colorSpaceConversion を three.js の送り方 (UNPACK_COLORSPACE_CONVERSION = NONE) と同じにすると、GPU へそのまま送れる
+     (違うと送る時に jpg を広げ直し、外壁の写真 53枚で約2.4秒)。jpg は透明なし・色の設定 (ICC) なしなので絵は同じ。aer_outer.jpg だけ ICC があるので前のまま */
+  let bmp = await createImageBitmap(bytes, url === 'aer_outer.jpg' ? { imageOrientation: 'none' } : BMP_FAST);
   if (MOB) bmp = mobShrink(bmp, /^aer/.test(url) ? MOB_K.aer : MOB_K.photo, true);
   const t = new THREE.Texture(bmp); t.needsUpdate = true; t.flipY = false; t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = renderer.capabilities.getMaxAnisotropy(); if (MOB) { t.userData.mob = true; if (!/^aer/.test(url)) mobOwn(t); } return t;   /* 航空写真は読み込み中に地面の色を読むので手放さない */
@@ -1374,8 +1383,8 @@ async function buildCity() {
   const raw = await gunzip(await fetchBytes('city.dat.wasm', 12105186));
   const dv = new DataView(raw.buffer); const hl = dv.getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + hl))); const B = 4 + hl;
-  progress('建物の外壁写真を読み込み中…');
-  const texs = await Promise.all(head.pages.map(n => loadTex(n, 350000)));
+  /* 外壁の写真は読み始めるだけにして、その間に外壁の絵 (fzBuild、写真は使わない) を描く。写真の材質を作る前に待つ */
+  const texP = Promise.all(head.pages.map(n => loadTex(n, 350000))); texP.catch(() => {});
   const mk = (t, fac) => {
     const m = new THREE.MeshStandardMaterial({ map: t, color: new THREE.Color(1.22, 1.2, 1.17), roughness: 0.86, metalness: 0.02, side: THREE.DoubleSide, envMapIntensity: 0.75, emissiveMap: t, emissive: 0xffd2a0, emissiveIntensity: 0 });
     if (fac) m.defines = { USE_FAC: '' };
@@ -1426,10 +1435,11 @@ if (uNight > 0.01) { float lit = step(0.6, winCell) * winMask; totalEmissiveRadi
     };
     return m;
   };
-  const mats = texs.map(t => mk(t, false)), facMats = texs.map(t => mk(t, true));
-  cityMats.push(...mats, ...facMats); cityMats.forEach(wallToneWrap);   /* 白い外壁を真っ白にしない */
   progress('建物を組み立て中…');
   fzBuild(head, raw, B);
+  progress('建物の外壁写真を読み込み中…'); const texs = await texP;
+  const mats = texs.map(t => mk(t, false)), facMats = texs.map(t => mk(t, true));
+  cityMats.push(...mats, ...facMats); cityMats.forEach(wallToneWrap);   /* 白い外壁を真っ白にしない */
   for (const c of head.chunks) {
     if (c.page === head.fz) continue;
     if (c.page === -1) {   // 色だけの面 (西側の家の瓦屋根など)
@@ -1577,14 +1587,16 @@ function treeSpotCache() {
   const minD = (g, x, z) => { let b = 1e9; for (const s of g.at(x, z)) b = Math.min(b, segD(x, z, s)); return b; };
   /* 大きい当たり判定 (町の建物をまとめたメッシュ) は全部の場所で調べる。前はこれを外していて、建物の中の木が残り、葉が壁から突き出ていた */
   const bld = grid(60), box = new THREE.Box3(), big = [];
-  for (const c of colliders) { box.setFromObject(c); if (box.isEmpty()) continue; if (box.max.x - box.min.x > 300 || box.max.z - box.min.z > 300) big.push(c); else bld.add(box.min.x, box.min.z, box.max.x, box.max.z, c); }
+  const wb = new Map();   /* 物ごとの世界の箱: 真下への光線は、箱が (x, z) にかからない物には当たらないので先に外す (答えは同じ。前は 180m 四方の全部の物で光線を調べ、読み込みで約4秒) */
+  for (const c of colliders) { box.setFromObject(c); if (box.isEmpty()) continue; wb.set(c, [box.min.x - 0.01, box.max.x + 0.01, box.min.y - 0.01, box.max.y + 0.01, box.min.z - 0.01, box.max.z + 0.01]); if (box.max.x - box.min.x > 300 || box.max.z - box.min.z > 300) big.push(c); else bld.add(box.min.x, box.min.z, box.max.x, box.max.z, c); }
+  const onXZ = (L, x, z, y0, y1) => L.filter(c => { const b = wb.get(c); return x >= b[0] && x <= b[1] && z >= b[4] && z <= b[5] && b[3] >= y0 && b[2] <= y1; });
   const rc = new THREE.Raycaster(); rc.firstHitOnly = true; const down = new THREE.Vector3(0, -1, 0), o = new THREE.Vector3();
   return {
     railD: (x, z) => minD(rails, x, z), subD: (x, z) => minD(subs, x, z),
     stops: tramStopPois().map(p => [p[1], p[2]]), bus: (G.bus || []).map(b => [b[0], b[1]]),
     crossRoad: (x, z, dx, dz) => roads.at(x, z).some(s => { if (segD(x, z, s) > s[4] + 0.5) return false; const ux = s[2] - s[0], uz = s[3] - s[1], L = Math.hypot(ux, uz) || 1; return Math.abs((ux * dx + uz * dz) / L) < 0.8; }),
     /* その点の建物の屋根の高さ (建物がなければ -1e9)。地面から 2.2m より上に何かあれば建物 */
-    bTop: (x, z) => { const g = groundAt(x, z), L = tmpBvh([...new Set(bld.at(x, z)), ...big]); rc.set(o.set(x, g + 120, z), down); rc.far = 120; const h = rc.intersectObjects(L, false)[0]; return h && h.point.y > g + 2.2 ? h.point.y : -1e9; }
+    bTop: (x, z) => { const g = groundAt(x, z), L = tmpBvh(onXZ([...new Set(bld.at(x, z)), ...big], x, z, g, g + 120)); rc.set(o.set(x, g + 120, z), down); rc.far = 120; const h = rc.intersectObjects(L, false)[0]; return h && h.point.y > g + 2.2 ? h.point.y : -1e9; }
   };
 }
 function treeSpotBad(x, z, src, dir) {
@@ -1949,11 +1961,13 @@ function parkedY(c) {
     scene.traverse(o => { const m = o.material && [].concat(o.material)[0]; if (!o.isMesh || o.isInstancedMesh || own.has(o) || !m || m.opacity < 0.05 || m.visible === false || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
       if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); const bb = o.geometry.boundingBox; if (bb.max.y - bb.min.y > 40) return; _pkMs.push(o); });
     /* 32m の升目ごとに、その上にかかる物だけ (真下への光線なので、升目にかかっていない物には当たらない。前は全部の物を1台ずつ調べて約2秒) */
-    const M = new Map(), B = new THREE.Box3(); for (const o of _pkMs) { o.updateWorldMatrix(true, false); B.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
-      for (let i = Math.floor(B.min.x / 32); i <= Math.floor(B.max.x / 32); i++) for (let j = Math.floor(B.min.z / 32); j <= Math.floor(B.max.z / 32); j++) { const k = i * 4096 + j; let L = M.get(k); if (!L) M.set(k, L = []); L.push(o); } }
+    const M = new Map(), B = new THREE.Box3(); for (const o of _pkMs) { o.updateWorldMatrix(true, false); B.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld); o.userData._pkB = [B.min.x - 0.01, B.max.x + 0.01, B.min.y - 0.01, B.max.y + 0.01, B.min.z - 0.01, B.max.z + 0.01];
+    }   /* 升目に分けるのはやめた: 街じゅうにかかる大きい形を何千もの升目に入れるのに約2.4秒かかっていた。呼ぶのは止まっている車の数 (約30回) だけなので、箱で全部から選ぶ */
     _pkMs.grid = M; }
   const g = groundAt(c.x, c.z), rc = new THREE.Raycaster(new THREE.Vector3(c.x, g + 2.5, c.z), new THREE.Vector3(0, -1, 0), 0, 4);
-  const h = rc.intersectObjects(tmpBvh(_pkMs.grid.get(Math.floor(c.x / 32) * 4096 + Math.floor(c.z / 32)) || []), false).find(h => h.face && h.face.normal.y > 0.5); return h ? Math.max(h.point.y, driveAt(c.x, c.z)) : driveAt(c.x, c.z);
+  /* 升目の中でも、世界の箱が (x, z) と光線の高さ (g-1.5〜g+2.5) にかかる物だけ (答えは同じ。光線を当てる数が減る) */
+  const y0 = g - 1.5, y1 = g + 2.5, cand = _pkMs.filter(o => { const b = o.userData._pkB; return c.x >= b[0] && c.x <= b[1] && c.z >= b[4] && c.z <= b[5] && b[3] >= y0 && b[2] <= y1; });
+  const h = rc.intersectObjects(tmpBvh(cand), false).find(h => h.face && h.face.normal.y > 0.5); return h ? Math.max(h.point.y, driveAt(c.x, c.z)) : driveAt(c.x, c.z);
 } const _whV = new THREE.Vector3();
 function driveAt(x, z) {
   const key = Math.round(x * 2) + ',' + Math.round(z * 2); const hit = _drCache.get(key); if (hit !== undefined) return hit;
@@ -4302,6 +4316,15 @@ function buildCastle() {
     }
     grp.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   }
+  /* 天守・櫓の部品 (約250個) を材質ごとに1つの形にまとめる: 町のどこからでも見えるので、毎フレーム約250回の描画の呼び出し (影も) になっていた。
+     形・材質・影・夜の明かり (材質ごと) はそのまま。まとめられない材質があれば全部そのままにする */
+  { castleRoot.updateMatrixWorld(true); const by = new Map();
+    castleRoot.traverse(o => { if (!o.isMesh) return; const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(); g.applyMatrix4(o.matrixWorld); g.clearGroups();
+      if (!g.attributes.normal) g.computeVertexNormals(); if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      if (!by.has(o.material)) by.set(o.material, []); by.get(o.material).push(g); });
+    const out = []; for (const [m, gs] of by) { const g = mergeGeometries(gs); if (!g) { out.length = 0; break; } const o = new THREE.Mesh(g, m); o.castShadow = o.receiveShadow = true; out.push(o); }
+    if (out.length) { for (const c of [...castleRoot.children]) castleRoot.remove(c); for (const o of out) castleRoot.add(o); } }
   /* 石垣 (OSM の擁壁の線): 両側の地面を比べて低い側へ向ける。高さ = 上の地面 - 下の地面 (5m DEM ではなだらかになるので外へ 10m まで見る)。
      面は下ほど外へ出る扇の勾配。上は内側へ平らな縁、天守のまわり (本壇・門) は白い土塀を載せる */
   const SP = [], SU = [], WP = [], RP = [];
@@ -9052,7 +9075,9 @@ async function shaderWarm() {
   /* compile は material を持つ物を全部組み立てるので、形 (geometry) の無い物は外しておく (three.js がエラーになる)。compileAsync は呼んだ時に組み立てを始めるので、すぐ戻す */
   const comp = () => { const off = []; scene.traverse(o => { if (o.material && !(o.geometry && o.geometry.attributes)) { off.push([o, o.material]); o.material = null; } }); try { return renderer.compileAsync(scene, camera); } finally { for (const [o, m] of off) o.material = m; } };
   await comp();
-  if (!MOB) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }
+  /* 描画先に描く分 (画質「中」「高」・ミラー) は読み込みの後 (メニューが出て 2.5秒後) に組み立てる。最初は画質「低」(自動) なので、読み込み中には要らない (読み込みが約1秒短くなる) */
+  if (!MOB && HQ) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }   /* 画質「中」「高」を選んである時は最初から要るので今 */
+  else if (!MOB) setTimeout(() => { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { scene.updateMatrixWorld(true); p = comp(); } catch (e) { console.warn('shaderWarm rt', e); } finally { renderer.setRenderTarget(prev); } Promise.resolve(p).catch(() => {}).finally(() => rt.dispose()); }, 2500);
   console.log('shaderWarm ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms');
 }
 /* 遠くの小物の InstancedMesh をインスタンスごとに省く (imCull): 街じゅうに散らばった小物 (室外機・自転車・植木鉢・ボラードなど) は1つの InstancedMesh で
@@ -17411,7 +17436,10 @@ function fzCmds(f, sp) { if (f.pl) return []; const faces = sp.faces || {}; let 
 const FZ_DIRJ = { 東: 'E', 西: 'W', 南: 'S', 北: 'N' }, FZ_OPP = { N: 'S', S: 'N', E: 'W', W: 'E' };
 /* コースの近さ: 10m 升目に道の点を入れておき、面の点から course m 以内に点があるか */
 function fzCourseGrid() { const g = new Set(), C = 10; for (const r of [G.route, ...(G.courses || []).map(c => c.route)]) if (r) for (let i = 0; i + 3 < r.length; i += 2) { const L = Math.hypot(r[i + 2] - r[i], r[i + 3] - r[i + 1]), n = Math.max(1, Math.ceil(L / 5)); for (let k = 0; k <= n; k++) g.add(Math.floor((r[i] + (r[i + 2] - r[i]) * k / n) / C) + ',' + Math.floor((r[i + 1] + (r[i + 3] - r[i + 1]) * k / n) / C)); }
-  return (x, z, d) => { const R = Math.ceil(d / C); const gx = Math.floor(x / C), gz = Math.floor(z / C); for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) if (g.has((gx + a) + ',' + (gz + b)) && Math.hypot(a, b) * C <= d + C) return true; return false; }; }
+  /* 答えは前と同じ (升目から半径 d+C 以内に道の升目があるか) だが、d ごとに「道の升目を広げた集合」を先に作って1回で引く (前は1回ごとに最大169個の文字列を作って探し、読み込みで約3.5秒) */
+  const N = new Set(); for (const s of g) { const [a, b] = s.split(','); N.add((+a + 32768) * 65536 + (+b + 32768)); } const D = new Map();
+  return (x, z, d) => { let s = D.get(d); if (!s) { s = new Set(); const R = Math.ceil(d / C), off = []; for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) if (Math.hypot(a, b) * C <= d + C) off.push(a * 65536 + b); for (const k of N) for (const o of off) s.add(k - o); D.set(d, s); }
+    return s.has((Math.floor(x / C) + 32768) * 65536 + Math.floor(z / C) + 32768); }; }
 function fzReliefIndex(head) {
   const near = fzCourseGrid(); const cnt = { bal: 0, pipe: 0, stair: 0, corr: 0, awn: 0, shut: 0, roof: 0, eave: 0, nearF: 0 };
   const byS = new Map(); head.faces.forEach(f => { if (f.by !== undefined && f.r && !f.pl) { if (!byS.has(f.s)) byS.set(f.s, []); byS.get(f.s).push(f); } });
@@ -20992,7 +21020,7 @@ function wcCutMesh(m, H, rec) {
     _wcBx.makeEmpty(); for (const sx of [H.bx0, H.bx1]) for (const sy of [H.by0, H.by1]) for (const sz of [-1.7, 0.4]) _wcBx.expandByPoint(_wcV3.copy(O).addScaledVector(U, sx).addScaledVector(V, sy).addScaledVector(N, sz));
     g.boundsTree.shapecast({ intersectsBounds: b => b.intersectsBox(_wcBx), intersectsTriangle: (t, i) => { cand.push(i); return false; } });
   } else for (let i = 0; i < I.count / 3; i++) cand.push(i);
-  const tri = [], sv = [], kA = [], kW = [];
+  const tri = [], sv = [], kA = [], kW = [], kM = [], G = Array.isArray(m.material) && g.groups.length ? g.groups : null;   /* 材質が複数 (箱の建物・ひさし) は面の組ごと */
   for (const t of cand) {
     const a = ia[t * 3], b = ia[t * 3 + 1], c = ia[t * 3 + 2]; if (a === b && b === c) continue;
     const q = [a, b, c].map(v => { const x = pa[v * 3] - O.x, y = pa[v * 3 + 1] - O.y, z = pa[v * 3 + 2] - O.z; return [x * U.x + y * U.y + z * U.z, x * V.x + y * V.y + z * V.z, x * N.x + y * N.y + z * N.z]; });
@@ -21000,19 +21028,20 @@ function wcCutMesh(m, H, rec) {
     const e1x = q[1][0] - q[0][0], e1y = q[1][1] - q[0][1], e1z = q[1][2] - q[0][2], e2x = q[2][0] - q[0][0], e2y = q[2][1] - q[0][1], e2z = q[2][2] - q[0][2];
     const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x, cl = Math.hypot(cx, cy, cz); if (cl < 1e-6 || Math.abs(cz) / cl < 0.85) continue;   /* 壁と同じ向きの面だけ */
     const out = []; if (!wcSplit(H, [q[0][0], q[0][1], 1, 0, 0], [q[1][0], q[1][1], 0, 1, 0], [q[2][0], q[2][1], 0, 0, 1], out, 0)) continue;
-    tri.push(t); sv.push(a, b, c); for (let k = 0; k < out.length; k += 3) { kA.push(a, b, c); for (let j = 0; j < 3; j++) kW.push(out[k + j][2], out[k + j][3], out[k + j][4]); }
+    let mi = 0; if (G) for (const q of G) if (t * 3 >= q.start && t * 3 < q.start + q.count) { mi = q.materialIndex; break; }
+    tri.push(t); sv.push(a, b, c); for (let k = 0; k < out.length; k += 3) { kA.push(a, b, c); kM.push(mi); for (let j = 0; j < 3; j++) kW.push(out[k + j][2], out[k + j][3], out[k + j][4]); }
     if (kA.length > 3 * 9000) break;
   }
   if (!tri.length) { WC.cdbgR = 'c' + cand.length; return 0; }
   for (const t of tri) ia[t * 3 + 1] = ia[t * 3 + 2] = ia[t * 3]; I.needsUpdate = true;   /* 元の三角形を消す */
   rec.ix.push({ I, tri: Int32Array.from(tri), sv: Uint32Array.from(sv) }); if (m.userData.wcRec && m.userData.wcRec !== rec) m.userData.wcRec.dep.push(rec);
   const nt = kA.length / 3; if (!nt) return tri.length;
-  const pg = new THREE.BufferGeometry();
+  const pg = new THREE.BufferGeometry(), ord = [...Array(nt).keys()]; if (G) { ord.sort((x, y) => kM[x] - kM[y]); let s = 0; for (let k = 1; k <= nt; k++) if (k === nt || kM[ord[k]] !== kM[ord[s]]) { pg.addGroup(s * 3, (k - s) * 3, kM[ord[s]]); s = k; } }
   for (const [name, a] of Object.entries(g.attributes)) {
     const Arr = (a.isInterleavedBufferAttribute ? a.data.array : a.array).constructor, isz = a.itemSize, integ = Arr !== Float32Array && Arr !== Float64Array && !a.normalized, flat = name === 'aFacA';
     const na = new THREE.BufferAttribute(new Arr(nt * 3 * isz), isz, a.normalized);
-    for (let k = 0; k < nt; k++) { const va = kA[k * 3], vb = kA[k * 3 + 1], vc = kA[k * 3 + 2];
-      for (let j = 0; j < 3; j++) { const w0 = kW[k * 9 + j * 3], w1 = kW[k * 9 + j * 3 + 1], w2 = kW[k * 9 + j * 3 + 2], o = k * 3 + j;
+    for (let kk = 0; kk < nt; kk++) { const k = ord[kk], va = kA[k * 3], vb = kA[k * 3 + 1], vc = kA[k * 3 + 2];
+      for (let j = 0; j < 3; j++) { const w0 = kW[k * 9 + j * 3], w1 = kW[k * 9 + j * 3 + 1], w2 = kW[k * 9 + j * 3 + 2], o = kk * 3 + j;
         for (let c = 0; c < isz; c++) { const G = WC_GET[c]; let v = flat ? a[G](vc) : a[G](va) * w0 + a[G](vb) * w1 + a[G](vc) * w2; if (integ) v = Math.round(v); na[WC_SET[c]](o, v); } } }
     pg.setAttribute(name, na);
   }
@@ -21024,7 +21053,7 @@ function wcCut(H) {
   const rec = { ix: [], pt: [], dep: [], H }; let n = 0;
   const L = wcNear(H.O, Math.max(H.bx1, -H.bx0, H.by1, -H.by0) + 0.5);
   const dbg = WC.cdbg = { L: L.length, why: [] };
-  for (const m of L) { if (m.userData.wcRoom || m.userData.noHit || Array.isArray(m.material) || !m.material || m.material.visible === false || m.material.transparent) { dbg.why.push('skip:' + (Array.isArray(m.material) ? 'arr' : m.material && m.material.transparent ? 'tr' : 'o')); continue; } const k = wcCutMesh(m, H, rec); dbg.why.push(k + '/' + (WC.cdbgR || '')); WC.cdbgR = ''; n += k; }
+  for (const m of L) { const ms = [].concat(m.material); if (m.userData.wcRoom || m.userData.noHit || !ms.length || ms.some(q => !q || q.visible === false)) { dbg.why.push('skip'); continue; } const k = wcCutMesh(m, H, rec); dbg.why.push(k + '/' + (WC.cdbgR || '')); WC.cdbgR = ''; n += k; }
   if (!n) return null; WC.nearL = null; return rec;
 }
 function wcUncut(rec) {
@@ -21034,14 +21063,26 @@ function wcUncut(rec) {
   for (const pm of rec.pt.concat(rec.room ? [rec.room] : [])) { scene.remove(pm); const j = colliders.indexOf(pm); if (j >= 0) colliders.splice(j, 1); pm.geometry.dispose(); }
   WC.nearL = null;
 }
+/* 部屋の奥と横の見えない当たりの板。横の板が同じ壁の別の穴の入口にかかる時は作らない (並んだ穴の間を車が通れるように) */
+function wcRoomCol(H) {
+  const R = H.cut; if (!R || R.done) return; const y0 = H.yb - 0.5, y1 = H.y1, D = H.D, cp = [], Q = [[-H.exL, -D, H.exR, -D]];
+  const open = x => { const px = H.O.x + H.U.x * x, pz = H.O.z + H.U.z * x; for (const G of WC.holes) { if (G === H || !G.cut || G.gone || G.N.dot(H.N) < 0.9 || Math.abs((G.O.x - H.O.x) * H.N.x + (G.O.z - H.O.z) * H.N.z) > 1.6) continue;
+      const gx = (px - G.O.x) * G.U.x + (pz - G.O.z) * G.U.z; if (gx > -(G.door ? G.wl : Math.max(...G.R)) - 0.3 && gx < (G.door ? G.wr : Math.max(...G.R)) + 0.3) return true; } return false; };
+  if (!open(-H.exL)) Q.push([-H.exL, -0.05, -H.exL, -D]); if (!open(H.exR)) Q.push([H.exR, -D, H.exR, -0.05]);
+  for (const [ax, az, bx, bz] of Q) cp.push(ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y0, az, bx, y1, bz, ax, y1, az);
+  const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3)); cg.computeBoundingSphere();
+  if (R.room) { R.room.geometry.dispose(); R.room.geometry = cg; return; }
+  const cm = new THREE.Mesh(cg, WC.roomM || (WC.roomM = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }))); cm.quaternion.copy(H.q); cm.position.copy(H.O); cm.updateMatrixWorld(true); cm.userData.wcRoom = 1; scene.add(cm); colliders.push(cm); R.room = cm;
+}
 function wcHoleDrop(H) {   /* 穴を消す (中身・切った壁・当たりの板) */
   if (H.gone) return; H.gone = 1; scene.remove(H.mesh); H.mesh.geometry.dispose(); if (H.mesh.material !== WC.inM) H.mesh.material.dispose(); if (H.cut) wcUncut(H.cut);
   const j = WC.holes.indexOf(H); if (j >= 0) WC.holes.splice(j, 1);
+  if (H.cut) for (const G of WC.holes) if (G.cut && !G.gone && G.O.distanceTo(H.O) < 20) wcRoomCol(G);   /* 隣の穴が閉じたら横の板を戻す */
 }
 /* 穴の奥・横の壁までの長さ (建物の殻を内側から見るので、少しの間だけ材質を両面にして光線を当てる) */
 function wcRoomFit(H, ext) {
-  const L = wcNear(H.O, 14).filter(o => !o.userData.wcRoom && !o.userData.noHit && !Array.isArray(o.material) && o.material && o.material.visible !== false), sd = new Map();
-  for (const o of L) if (!sd.has(o.material)) { sd.set(o.material, o.material.side); o.material.side = THREE.DoubleSide; }
+  const L = wcNear(H.O, 14).filter(o => !o.userData.wcRoom && !o.userData.noHit && [].concat(o.material).every(q => q && q.visible !== false)), sd = new Map();
+  for (const o of L) for (const q of [].concat(o.material)) if (!sd.has(q)) { sd.set(q, q.side); q.side = THREE.DoubleSide; }
   const ray = (o, d, far) => { _wcRc.set(o, d); _wcRc.far = far; const h = _wcRc.intersectObjects(L, false)[0]; return h ? h.distance : far; };
   try {
     const c = _wcV4.copy(H.O).addScaledVector(H.N, -0.35); c.y = Math.max(c.y, H.gy + 1.0);
@@ -21075,7 +21116,7 @@ function wcHole(p, n, u, gy, r, col, kind, sp, fall, hTop) {
   const O = p.clone(); const H = { O, N: n.clone(), U: u.clone(), R, r, kind };
   const A = { p: [], c: [] }, ext = r * 1.25 + 0.4, yb = gy + 0.12 - O.y;   /* 中の床は地面の少し上 */
   { const rm = Math.max(...R); H.gy = gy; H.yb = gy - O.y; H.res = wcMob() ? 0.3 : 0.2; H.sd = wcRnd(0, 6); H.wr = R[8]; H.wl = R[0]; H.door = O.y - gy < r * 0.95 + 0.6;   /* 下が地面に近い穴は地面まで抜く (車で入れる) */
-    if (H.door) { const hw = WC.doorW || 1.95, top = Math.max(r, (WC.doorH || 3.6) - (O.y - gy));   /* 門の形は車 (バスも) が通れる幅と高さ以上に: 上半分を楕円 (横 hw・上 top) より小さくしない */
+    if (H.door) { const vs = wcVehSize(), hw = Math.max(WC.doorW || 0, vs.hw + 1.05), top = Math.max(r, vs.h + 0.6 - (O.y - gy));   /* 門の形は当てた車が余裕を持って通れる幅 (半分 = 車の半分の幅 + 1.05m、バスで 4.6m) と高さ (車の高さ + 0.6m) 以上に: 上半分を楕円 (横 hw・上 top) より小さくしない */
       for (let k = 0; k < 16; k++) { const a = (k / 16 - 0.5) * 6.2831853, s = Math.sin(a), c = Math.cos(a); if (s < -0.05) continue; const e = 1 / Math.sqrt((c / hw) ** 2 + (Math.max(0, s) / top) ** 2); if (R[k] < e) R[k] = e * wcRnd(1, 1.12); }
       H.wr = R[8]; H.wl = R[0]; }
     H.bx1 = Math.max(rm * 1.13 + 0.15, H.wr + 0.3); H.bx0 = -Math.max(rm * 1.13 + 0.15, H.wl + 0.3); H.by1 = rm * 1.13 + 0.15; H.by0 = H.door ? H.yb - 3 : -H.by1;
@@ -21118,12 +21159,9 @@ function wcHole(p, n, u, gy, r, col, kind, sp, fall, hTop) {
   if (H.cut) for (let i = 0; i < A.p.length; i += 3) { A.p[i] = Math.min(H.exR, Math.max(-H.exL, A.p[i])); if (A.p[i + 2] < -D) A.p[i + 2] = -D; }   /* 部屋は建物の殻の中だけ (角の近くで横の壁から出ない) */
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A.p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(A.c, 3)); g.computeVertexNormals();
   const m = new THREE.Mesh(g, H.cut ? WC.inM || (WC.inM = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })) : wcHoleMat(H)); const up = new THREE.Vector3(0, 1, 0); m.quaternion.setFromRotationMatrix(_wcM.makeBasis(u, up, n)); m.position.copy(O); m.receiveShadow = true; m.renderOrder = H.cut ? 0 : 2; m.userData.noHit = 1; scene.add(m); H.mesh = m;
-  if (H.cut) {   /* 部屋の奥と横の見えない当たりの板 */
-    const y0 = H.yb - 0.5, y1 = Math.min(ext, hTop ? gy + hTop - O.y : ext), xl = -H.exL, xr = H.exR, Q = [[xl, -D, xr, -D], [xl, -0.05, xl, -D], [xr, -D, xr, -0.05]], cp = [];
-    for (const [ax, az, bx, bz] of Q) cp.push(ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y0, az, bx, y1, bz, ax, y1, az);
-    const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3)); cg.computeBoundingSphere();
-    const cm = new THREE.Mesh(cg, WC.roomM || (WC.roomM = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }))); cm.quaternion.copy(m.quaternion); cm.position.copy(O); cm.updateMatrixWorld(true); cm.userData.wcRoom = 1; scene.add(cm); colliders.push(cm); H.cut.room = cm; }
+  if (H.cut) { H.y1 = Math.min(ext, hTop ? gy + hTop - O.y : ext); H.q = m.quaternion.clone(); }
   WC.holes.push(H); WC.n.hole++; if (H.cut) WC.n.cut = (WC.n.cut || 0) + 1; if (WC.cur) WC.cur.holes.push(H); while (WC.holes.length > WC.MAXHOLE) wcHoleDrop(WC.holes[0]);
+  if (H.cut) for (const G of WC.holes) if (G.cut && !G.gone && G.O.distanceTo(O) < 20) wcRoomCol(G);   /* 並んだ穴: 横の板が隣の穴の入口をふさがないように作り直す */
   if (!hTop || O.y + r * 1.45 < gy + hTop) wcMark('rim', O, n, u, r * 2.9, r * 2.9, wcRnd(0, 6.28), 0.02);   /* 縁の汚れの板は屋根より上に出る時は貼らない */
   return H;
 }
@@ -21134,7 +21172,23 @@ function wallHit(hit, imp, tl, vx, vz) {
   try { wallHit0(hit, imp, tl, vx, vz); } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush', e); } }
   const ms = performance.now() - t0; WC.ms += (ms - WC.ms) * 0.2; WC.msMax = Math.max(WC.msMax, ms); WC.lastMs = ms;
 }
+function wcVehSize() { const V = typeof VEH !== 'undefined' ? VEH : null, Hh = window.__hit; return { hw: V && V.on && V.hw ? V.hw : 1.25, h: Hh && Hh.topH > 1 ? Hh.topH : 3.1 }; }
+/* 押し込む (ユーザー「全部壊れてほしい」): 同じ所の壁に 0.7 秒押し付け続けると、そこが車の大きさの門の形に崩れて押し入れる (穴のふち・ひさしの前の面も) */
+function wcPush(hit, imp) {
+  const o = hit.object, now = performance.now(), P = WC.push || (WC.push = { t: 0, s: 0, x: 0, z: 0, cd: 0 });
+  if (o.userData.noHit || o.userData.wcRoom || [].concat(o.material).every(m => m && m.visible === false) || now < P.cd) return;
+  const p = hit.point; if (now - P.t > 300 || Math.hypot(p.x - P.x, p.z - P.z) > 2.5) P.s = 0; P.s += Math.min(0.1, (now - (P.t || now)) / 1000); P.t = now; P.x = p.x; P.z = p.z;
+  if (P.s < 0.7) return; P.s = 0; P.cd = now + 900;
+  const n = _wcN.copy(hit.face.normal).applyNormalMatrix(_wcM3.getNormalMatrix(o.matrixWorld)); n.y = 0; if (n.lengthSq() < 1e-4) return; n.normalize(); if ((S.x - p.x) * n.x + (S.z - p.z) * n.z < 0) n.negate();
+  if (wcProt(p.x, p.z)) return; const N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), vs = wcVehSize();
+  const site = wcSite(p, N, u, gy); WC.cur = site; const Pc = new THREE.Vector3(p.x, gy + Math.min(1.4, vs.h * 0.45), p.z), col = _wcC.setHex(0x9a968e).clone();
+  _wcRay.set(_wcV.set(p.x - N.x * 1.2, gy + 200, p.z - N.z * 1.2), _wcV2.set(0, -1, 0)); _wcRay.far = 260; const rh = _wcRay.intersectObjects(colliders, false)[0], Hb = rh ? rh.point.y - gy : 20;
+  const H = wcHole(Pc, N, u, gy, vs.hw + 0.4, col, Hb < 9.5 ? 'wood' : 'rc', 0, false, Hb > 0.5 ? Hb : undefined); WC.n.push = (WC.n.push || 0) + 1; WC.lastPush = { cut: !!H.cut, why: WC.cdbg, o: (o.name || '') + '|' + [].concat(o.material).map(q => q.type + (q.transparent ? 'T' : '')).join(',') + '|' + (o.geometry.index ? 'i' : 'n') + (o.parent === scene ? 's' : 'g') };
+  for (let k = 0; k < wcK(6); k++) wcChunk(Pc.clone().addScaledVector(u, wcRnd(-1.2, 1.2)).add(_wcV.set(0, wcRnd(0, 1.5), 0)), N, k % 2 ? col : _wcC.setHex(0x8e8a82), wcRnd(0.25, 0.6), 4, 0, 0);
+  wcDust(Pc, N, col, 1.2, 0, 0); if (H.cut) wcRefit(site); if (SND.knockLand && typeof sndOk === 'function' && sndOk()) SND.knockLand('concrete', 6, p.x, p.z);
+}
 function wallHit0(hit, imp, tl, vx, vz) {
+  if (hit && hit.face && imp < 6 && Math.abs(S.v) < 6) { WC.pushC = (WC.pushC || 0) + 1; wcPush(hit, imp); }
   if (!hit || !hit.face || (imp < 2.5 && tl < 5)) return; const o = hit.object;
   const mats = [].concat(o.material); if (o.userData.noHit || mats.every(m => m && m.visible === false)) return;   /* 見えない当たりの箱 (市役所・道後など) には跡を貼らない */
   if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); if (o.geometry.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() < 2.2) return;   /* 小さい物 (植木鉢・柱) は今までどおり */
