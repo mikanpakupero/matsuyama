@@ -20958,7 +20958,7 @@ function wallReset() {
   if (WC.dust) WC.dust.P.length = 0;
   for (const K of WC.trucks) { const j = traffic.indexOf(K.c); if (j >= 0) traffic.splice(j, 1); scene.remove(K.c.obj); K.st = null; } WC.trucks.length = 0;   /* 直しに来た軽トラも消す */
   for (const st of WC.sites) wcSiteEnd(st, true); WC.sites.length = 0;
-  for (const o of WC.keep || []) scene.remove(o); WC.keep = [];
+  for (const o of WC.keep || []) scene.remove(o); WC.keep = []; for (const U of WC.unb) { if (U.sh) scene.remove(U.sh); if (U.sc) scene.remove(U.sc); } WC.unb.length = 0;
   if (WC.gr) { WC.gr.P.length = 0; WC.gr.i = WC.gr.n = 0; WC.gr.im.count = 0; }
   for (const H of WC.hang) scene.remove(H.g); WC.hang.length = 0;
   const F = WC.fence; for (const B of F.B) if (B.mesh) { scene.remove(B.mesh); B.mesh.geometry.dispose(); } F.B.length = 0; if (F.U) F.U.fBn.value = 0; F.px = undefined;
@@ -21086,7 +21086,9 @@ WC.fenceAt = (x, z) => { const segs = wcFenceSegs(); let best = null, bd = 1e9; 
 
 /* ==== 直していく: 壊した所に工事の人が来て、ブルーシート → 足場 → 元どおり。倒した木・ポール・植え込みも片付けて戻す ====
    時間はゲームの中の秒 (最後に壊してから)。WC.T を変えると速さが変わる。道の物は HIT.down で WC.T.road 秒以上たった物を 12m 以内でまとめて1つの現場に */
-WC.T = { arrive: 8, sheet: 18, scaf: 35, fix: 88, leave: 103, road: 25, roadWork: 22, repair: false, bDone: 23, bLeave: 29 }; WC.trucks = [];   /* arrive: 壊してから軽トラを出すまで。sheet〜bLeave は軽トラが着いてから (道を走ってくるので着くまでの時間は道のりしだい) */   /* repair: false = 建物の穴・跡は直さず残す (コーンとバリケードも残る)。true で前の「ブルーシート → 足場 → 元どおり」 */
+WC.T = { arrive: 8, sheet: 8, scaf: 14, fix: 50, leave: 58, road: 25, roadWork: 22, repair: true, bDone: 23, bLeave: 29 }; WC.trucks = []; WC.unb = [];   /* arrive: 壊してから車を出すまで。sheet〜leave は車が着いてから (道を走ってくるので着くまでの時間は道のりしだい)。作業員の軽バンの現場は人が多い (4人) ので fix・leave を 0.8 倍 (約 40秒で直る) */   /* repair: true = 「ブルーシート → 足場 → シートの裏で元どおり」(ユーザー「直すのを見たい」)。false で前の「跡は残し、コーンとバリケードだけ置いて帰る」 */
+WC.LIM = { go: 6, all: 8, near: 40, bus: 2 };   /* 現場を受け持つ車 (向かっている・作業中) 6台・走り去った後のも入れて 8台・この距離より近い現場は同じ車を待つ・作業員の軽バンは同時に 2台まで。スマホは 3・4・60・1 (wcLim) */
+const wcLim = () => wcMob() ? { go: 3, all: 4, near: 60, bus: 1 } : WC.LIM;
 function wcSite(p, N, u, gy) {
   for (const st of WC.sites) if (!st.road && st.stage < 4 && Math.hypot(st.x - p.x, st.z - p.z) < 9) { if (st.stage === 0) st.t = 0; st.ext = Math.max(st.ext, Math.abs((p.x - st.x) * st.U.x + (p.z - st.z) * st.U.z) + 1.5); return st; }
   const st = { id: (WC.sid = (WC.sid || 0) + 1), x: p.x, z: p.z, gy, N: N.clone(), U: u.clone(), t: 0, stage: 0, marks: [], holes: [], cells: new Set(), ext: 2.5, objs: [], ppl: [] };
@@ -21104,12 +21106,16 @@ function wcPerson(st, pos, face, job) {
 /* 直しに来る軽トラ: ゲームにある実車モデル (軽トラ、無ければ 2t・ハイエース) に、黄色の回転灯と荷台の資材 (コーン・ブルーシートの巻き・パイプ・道具箱・土のう・板) を載せる。
    遠くの見えない道に出して、一般車 (traffic) と同じ車線を走らせる。道順は現場の近くの道から逆向きに調べた「次に曲がる道」の表 (wcKNext、app.js の trafficPickNext が使う)。
    現場の手前で縁石へ寄せて止まり、ハザード + 回転灯。作業が終わると車線に戻って走り去り、見えない所で消える */
-function wcTruckModel() { const M = typeof carModels !== 'undefined' ? carModels : []; return M.find(m => m.real && m.name === 'kei_truck') || M.find(m => m.real && /^(truck_2t|hiace)$/.test(m.name)) || null; }
+function wcTruckModel(bus) { const M = typeof carModels !== 'undefined' ? carModels : []; if (bus) return M.find(m => m.real && m.name === 'kei_van' && !/acty/i.test(m.model || '')) || M.find(m => m.real && m.name === 'truck_2t') || null;   /* 無ければ 2t の平ボディ (toyoace) を作業車らしく (はしご・横の縞・回転灯・矢印板) */   /* 作業員の軽バン (ユーザー「バスっていうか軽バン」): 実車モデルの軽バンがある時だけ。無ければ軽トラで来る (アクティは形が悪いので使わない) */
+  return M.find(m => m.real && m.name === 'kei_truck') || M.find(m => m.real && /^(truck_2t|hiace)$/.test(m.name)) || null; }
+/* 大きな壊れ (穴が 2つ以上・壊した幅が広い・当てた升目が多い) は作業員の軽バンで来る (軽バンの実車モデルが無ければ軽トラ) */
+/* 作業員の軽バンで来る現場 (下の名前の bus は軽バンのこと) */
+const wcBig = st => !st.road && (!!WC.forceBus || st.holes.length >= 2 || st.ext >= 4.5 || st.cells.size >= 5);
 function wcBeaconTex() { return WC.bcT || (WC.bcT = wcCanvas(64, (g, n) => { const r = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2); r.addColorStop(0, 'rgba(255,214,90,1)'); r.addColorStop(0.25, 'rgba(255,170,30,0.55)'); r.addColorStop(1, 'rgba(255,140,0,0)'); g.fillStyle = r; g.fillRect(0, 0, n, n); })); }
-function wcTruckDress(obj, mdl) {
+function wcTruckDress(obj, mdl, work) {
   obj.updateMatrixWorld(true); const rc = new THREE.Raycaster(), meshes = []; obj.traverse(o => { if (o.isMesh) meshes.push(o); });
   const hitAt = (o, d) => { rc.set(o, d); rc.far = 6; const h = rc.intersectObjects(meshes, false)[0]; return h ? h.point : null; };
-  const L = mdl.len || 3.4, zF = L / 2;
+  const bb0 = new THREE.Box3().setFromObject(obj), L = bb0.max.z - bb0.min.z || 3.4, zF = L / 2;   /* 長さは形から (2t は 4.7m) */
   /* 荷台の床と運転台の後ろの壁 (モデルから光線で探す) */
   const fl = hitAt(new THREE.Vector3(0, 4, -L * 0.3), new THREE.Vector3(0, -1, 0)), fy = fl && fl.y < 1.3 ? fl.y : 0.75;
   const cb = hitAt(new THREE.Vector3(0, fy + 0.45, -zF + 0.1), new THREE.Vector3(0, 0, 1)), zc = cb && cb.z < zF - 0.6 ? cb.z : zF - 1.45;
@@ -21127,19 +21133,45 @@ function wcTruckDress(obj, mdl) {
   add(new THREE.BoxGeometry(0.42, 0.2, 0.22), wcMat(0xb8342a, 0.5), hw * 0.45, fy + 0.1, zc - 0.62);
   for (let k = 0; k < 3; k++) add(new THREE.BoxGeometry(0.36, 0.11, 0.24), wcMat(0xb3a27a), -hw * 0.45 + (k % 2) * 0.05, fy + 0.11 + k * 0.1, zb + 0.22, 0, 0.1 * k - 0.1);
   if (typeof wsCone === 'function') for (let k = 0; k < 3; k++) { const c = wsCone(0, 0, 0); scene.remove(c); c.position.set(hw * 0.4, fy + 0.02 + k * 0.1, zb + 0.32); g.add(c); }   /* 重ねたコーン */
-  /* 黄色の回転灯 (運転台の屋根)。台・黄色のカバー・中で回る反射板・光のにじみ (Sprite) */
-  const B = new THREE.Group(); B.position.set(0, ry, zc + 0.42); g.add(B);
+  /* 黄色の回転灯 (運転台の屋根) */
   add(new THREE.BoxGeometry(0.9, 0.025, 0.05), wcMat(0x2a2c2e, 0.6), 0, ry + 0.012, zc + 0.42);
+  const bc = wcBeacon(g, 0, ry, zc + 0.42);
+  if (work) {   /* 作業班の車: 荷台の両横に黄と黒の縞の帯、荷台の上にはしご (運転台の後ろに立てかける) */
+    const st = WC.stT || (WC.stT = wcCanvas(64, (g2, n) => { g2.fillStyle = '#e8c21a'; g2.fillRect(0, 0, n, n); g2.fillStyle = '#1d1d1f'; for (let x = -n; x < n * 2; x += 22) { g2.beginPath(); g2.moveTo(x, n); g2.lineTo(x + 11, n); g2.lineTo(x + 11 + n, 0); g2.lineTo(x + n, 0); g2.fill(); } }));
+    st.wrapS = THREE.RepeatWrapping; const sm = new THREE.MeshStandardMaterial({ map: st, roughness: 0.6 }); sm.map = st.clone(); sm.map.needsUpdate = true; sm.map.repeat.set(bl / 0.5, 1);
+    for (const sx of [-1, 1]) { const b = new THREE.Mesh(new THREE.PlaneGeometry(bl * 0.96, 0.12), sm); b.position.set(sx * (hw + 0.012), fy + 0.2, (zc + zb) / 2); b.rotation.y = sx * Math.PI / 2; g.add(b); }
+    const parts = [], LL = Math.min(3.2, bl * 0.95); for (const x of [-0.22, 0.22]) { const r = new THREE.BoxGeometry(0.04, 0.05, LL); r.translate(x, 0, 0); parts.push(r); } for (let z = -LL / 2 + 0.15; z < LL / 2; z += 0.3) { const r = new THREE.CylinderGeometry(0.014, 0.014, 0.44, 5); r.rotateZ(Math.PI / 2); r.translate(0, 0, z); parts.push(r); }
+    const ld = new THREE.Mesh(mergeGeometries(parts), wcMat(0xb8bcc0, 0.4)); ld.position.set(-hw * 0.35, fy + 0.62, zb + bl * 0.5); ld.rotation.x = Math.atan2(0.35, LL); g.add(ld); }
+  /* 矢印板 (道の作業の時だけ出す): 荷台の後ろに立てた黒い板に、橙の点の矢印 (右へ = 開いている車線へ) が点滅 */
+  const ar = new THREE.Group(), bw = Math.min(1.25, hw * 1.8), bh = 0.82; ar.position.set(0, fy + 0.95, zb + 0.18); ar.visible = false; g.add(ar);
+  const pole = wcMat(0x2a2c2e, 0.6); for (const sx of [-1, 1]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.95, 0.05), pole); p.position.set(sx * bw * 0.42, -0.47, 0.02); ar.add(p); }
+  const bk = new THREE.Mesh(new THREE.BoxGeometry(bw + 0.08, bh + 0.08, 0.05), wcMat(0x1b1c1e, 0.7)); ar.add(bk);
+  WC.arT = WC.arT || wcCanvas(128, (g2, n) => { g2.fillStyle = '#000'; g2.fillRect(0, 0, n, n); g2.fillStyle = '#ffb030'; const dot = (x, y) => { g2.beginPath(); g2.arc(x, y, 4.2, 0, 7); g2.fill(); };
+    for (let x = 14; x <= 110; x += 12) dot(x, 64); for (let k = 0; k <= 4; k++) { dot(116 - k * 11, 64 - k * 11); dot(116 - k * 11, 64 + k * 11); } });   /* 軸と、右を向いた矢じり */
+  WC.arM = WC.arM || new THREE.MeshStandardMaterial({ color: 0x111111, emissive: 0xffffff, emissiveMap: WC.arT, emissiveIntensity: 1.5, roughness: 0.5 });
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), WC.arM); face.position.z = -0.03; face.rotation.y = Math.PI; ar.add(face);
+  g.traverse(o => { o.userData.noHit = 1; }); obj.add(g); bc.g = g; bc.ar = ar; bc.len = L; bc.hw = (bb0.max.x - bb0.min.x) / 2; return bc;
+}
+/* 回転灯: 台・黄色のカバー・中で回る反射板・光のにじみ (Sprite) */
+function wcBeacon(g, x, y, z) {
+  const B = new THREE.Group(); B.position.set(x, y, z); g.add(B);
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.05, 14), wcMat(0x232527, 0.6)); base.position.y = 0.04; B.add(base);
   const dm = new THREE.MeshStandardMaterial({ color: 0xffb21a, emissive: 0xff9500, emissiveIntensity: 0.4, roughness: 0.25, transparent: true, opacity: 0.88 });
   const dome = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.078, 0.12, 14), dm); dome.position.y = 0.125; B.add(dome);
   const rfl = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.012), new THREE.MeshStandardMaterial({ color: 0xffe6a0, emissive: 0xffc040, emissiveIntensity: 1.2, roughness: 0.2, metalness: 0.6 })); rfl.position.y = 0.125; B.add(rfl);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: wcBeaconTex(), color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })); sp.scale.set(0.9, 0.9, 1); sp.position.y = 0.13; B.add(sp);
-  g.traverse(o => { o.userData.noHit = 1; }); obj.add(g);
   return { dm, rfl, sp, on: false, ph: Math.random() * 6 };
 }
-function wcBeaconStep(b, dt) {
-  if (!b) return; b.ph += dt; const on = b.on; b.rfl.rotation.y += dt * (on ? 9 : 0);
+/* 作業員の軽バン: 真っ白にしない (白に近い材質は 0.86 倍)、屋根の前に回転灯。文字・ロゴは付けない */
+function wcBusDress(obj, mdl) {
+  obj.updateMatrixWorld(true); const rc = new THREE.Raycaster(), meshes = []; obj.traverse(o => { if (o.isMesh) meshes.push(o); });
+  const bb = new THREE.Box3().setFromObject(obj), L = bb.max.z - bb.min.z; rc.set(new THREE.Vector3(0, bb.max.y + 2, bb.max.z - L * 0.22), new THREE.Vector3(0, -1, 0)); rc.far = 6; const h = rc.intersectObjects(meshes, false)[0], ry = h ? h.point.y : bb.max.y;
+  obj.traverse(o => { if (!o.isMesh) return; for (const m of [].concat(o.material)) { if (!m.color || m.name === 'lp' || m.transparent) continue; const c = m.color; if (c.r > 0.82 && c.g > 0.82 && c.b > 0.82) c.multiplyScalar(0.86); } });
+  const g = new THREE.Group(), base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 0.12), wcMat(0x2a2c2e, 0.6)); base.position.set(0, ry + 0.015, bb.max.z - L * 0.22); g.add(base);
+  const bc = wcBeacon(g, 0, ry + 0.01, bb.max.z - L * 0.22); g.traverse(o => { o.userData.noHit = 1; }); obj.add(g); bc.g = g; bc.len = L; bc.hw = (bb.max.x - bb.min.x) / 2; return bc;
+}
+function wcBeaconStep(b, dt, near) {
+  if (!b) return; b.ph += dt; if (b.g) b.g.visible = near; if (b.ar) b.ar.visible = b.on && !!b.road; if (!near) return;   /* 遠い車は荷台の資材・回転灯を描かない (軽く) */ const on = b.on; b.rfl.rotation.y += dt * (on ? 9 : 0);
   const f = on ? Math.pow(Math.max(0, Math.sin(b.ph * 8.8)), 3) : 0; b.dm.emissiveIntensity = on ? 0.6 + 2.4 * f : 0.15; b.sp.material.opacity = on ? 0.12 + 0.8 * f : 0;
 }
 /* 道の向きつきの状態 (道 w を dir の向きに走る = w*2 + (dir>0)) から次に入れる状態。trafficPickNext と同じ決まり (一方通行・急な折り返しをしない) */
@@ -21161,11 +21193,11 @@ function wcRoadField(tw, tdir, ts) {
   return { dist, nxt, k0 };
 }
 /* app.js trafficPickNext から: 直しに来る軽トラは表どおりに曲がる (表に無い所では普通に選ぶ) */
-function wcKNext(c) { const K = c.wcK; if (!K || !K.F) return null; const q = K.F.nxt[c.w * 2 + (c.dir > 0 ? 1 : 0)]; return q < 0 ? null : { w: q >> 1, dir: q & 1 ? 1 : -1 }; }
+function wcKNext(c) { const K = c.wcK; if (!K || !K.F || K.free > 0) return null; const q = K.F.nxt[c.w * 2 + (c.dir > 0 ? 1 : 0)]; return q < 0 ? null : { w: q >> 1, dir: q & 1 ? 1 : -1 }; }
 const _wcFr = new THREE.Frustum(), _wcFm = new THREE.Matrix4(), _wcSph = new THREE.Sphere();
 function wcSeen(x, z, r) { const d = Math.hypot(x - camera.position.x, z - camera.position.z); if (d > (r || 380)) return false; _wcFm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _wcFr.setFromProjectionMatrix(_wcFm); _wcSph.center.set(x, groundAt(x, z) + 1, z); _wcSph.radius = 3; return _wcFr.intersectsSphere(_wcSph); }
 /* 現場の近くの道と止める所 (縁石のすぐ内側) */
-function wcStopFor(st) {
+function wcStopFor(st, bus) {
   const W = roadNet.ways, px = st.road ? st.c.x : st.x, pz = st.road ? st.c.z : st.z; let best = null;
   for (let i = 0; i < W.length; i++) { const w = W[i]; if (w.L < 16 || Math.abs(w.mid[0] - px) > w.L / 2 + 45 || Math.abs(w.mid[1] - pz) > w.L / 2 + 45) continue;
     let acc = 0; for (let j = 0; j + 1 < w.P.length; j++) { const a = w.P[j], b = w.P[j + 1], ex = b[0] - a[0], ez = b[1] - a[1], l2 = ex * ex + ez * ez || 1, u = Math.max(0, Math.min(1, ((px - a[0]) * ex + (pz - a[1]) * ez) / l2)), qx = a[0] + ex * u, qz = a[1] + ez * u, d = Math.hypot(px - qx, pz - qz);
@@ -21173,36 +21205,44 @@ function wcStopFor(st) {
   if (!best) return null; const w = W[best.i];
   /* 向き: 左 (歩道側) に現場が来る向き。一方通行はその向き */
   const [, , h0] = wayPose(w, Math.max(0, Math.min(w.L, best.s))); let dir = (px - best.qx) * Math.cos(h0) - (pz - best.qz) * Math.sin(h0) >= 0 ? 1 : -1; if (w.oneway) dir = w.oneway;
-  const back = st.road ? 9 : 5, ts = Math.max(7, Math.min(w.L - 7, best.s - dir * back)), [cx, cz, hh] = wayPose(w, ts), h = dir > 0 ? hh : hh + Math.PI, lx = Math.cos(h), lz = -Math.sin(h), ln = w.oneway ? 0 : w.lane;
+  const back = st.road ? 9 : bus ? 8 : 5, ts = Math.max(7, Math.min(w.L - 7, best.s - dir * back));
+  return wcKerbStop(best.i, dir, ts, bus);
+}
+/* 道 wi を dir の向きに走って s = ts で止める時の、車線と縁石の内側の横位置 */
+function wcKerbStop(wi, dir, ts, bus) {
+  const w = roadNet.ways[wi], [cx, cz, hh] = wayPose(w, ts), h = dir > 0 ? hh : hh + Math.PI, lx = Math.cos(h), lz = -Math.sin(h), ln = w.oneway ? 0 : w.lane;
   const yC = driveAt(cx + lx * ln, cz + lz * ln); let kerb = 0; for (let d = ln + 1; d < ln + 9; d += 0.25) { const y = driveAt(cx + lx * d, cz + lz * d); if (!(Math.abs(y - yC) < 0.08)) { kerb = d; break; } }
-  const off = kerb ? Math.max(ln, kerb - 0.35 - 0.75) : ln + 0.5;
-  return { w: best.i, dir, ts, ln, off };
+  const off = kerb ? Math.max(ln, kerb - 0.35 - (bus ? 1.08 : 0.75)) : ln + 0.5;
+  return { w: wi, dir, ts, ln, off };
 }
 /* 現場へ軽トラを出す (出せなければ false: 少しして出し直す) */
 function wcCrewIn(st) {
-  if (typeof roadNet === 'undefined' || !roadNet || typeof traffic === 'undefined') return false; const mdl = wcTruckModel(); if (!mdl) return false;
-  /* いい塩梅に: 80m 以内で作業中・向かっている軽トラがあれば、それが終わってから回ってくる (まとめて1台)。現場を受け持つ軽トラは 3台まで、走り去った後のも入れて 4台まで */
+  if (typeof roadNet === 'undefined' || !roadNet || typeof traffic === 'undefined') return false; const LM = wcLim();
+  /* いい塩梅に: 近く (LM.near) で作業中・向かっている車があれば、それが終わってから回ってくる (まとめて1台)。現場を受け持つ車は LM.go 台まで、走り去った後のも入れて LM.all 台まで */
   const px = st.road ? st.c.x : st.x, pz = st.road ? st.c.z : st.z;
-  if (WC.trucks.some(K => K.st && K.st !== st && K.ph !== 'dead' && Math.hypot((K.st.road ? K.st.c.x : K.st.x) - px, (K.st.road ? K.st.c.z : K.st.z) - pz) < 80)) return false;
-  const T = st.tgt || (st.tgt = wcStopFor(st)); if (!T) return false; const F = st.fld || (st.fld = wcRoadField(T.w, T.dir, T.ts)), W = roadNet.ways;
+  if (WC.trucks.some(K => K.st && K.st !== st && K.ph !== 'dead' && Math.hypot((K.st.road ? K.st.c.x : K.st.x) - px, (K.st.road ? K.st.c.z : K.st.z) - pz) < LM.near)) return false;
+  let bus = wcBig(st) && WC.trucks.filter(K => K.bus && K.st).length < LM.bus; if (bus && !wcTruckModel(true)) bus = false;   /* 大きな壊れは作業員のバス (同時に LM.bus 台まで。足りなければ軽トラ) */
+  const mdl = wcTruckModel(bus); if (!mdl) return false; if (st.tgtB !== bus) { st.tgt = st.fld = null; st.tgtB = bus; }
+  const T = st.tgt || (st.tgt = wcStopFor(st, bus)); if (!T) return false; const F = st.fld || (st.fld = wcRoadField(T.w, T.dir, T.ts)), W = roadNet.ways;
   /* 仕事を終えて走っている軽トラ (gone) がいれば、それを向かわせる (新しく出さない) */
-  { let bk = null, bd = 1e9; for (const K of WC.trucks) { const c = K.c; if (K.ph !== 'gone' || K.lost || c.fly || c.ut) continue; const d = F.dist[c.w * 2 + (c.dir > 0 ? 1 : 0)]; if (d < bd) { bd = d; bk = K; } }
-    if (bk && bd < 1800) { bk.st = st; bk.F = F; bk.T = T; bk.ph = 'drive'; bk.t = 0; bk.stk = 0; st.kei = bk; return true; } }
-  if (WC.trucks.filter(K => K.st).length >= 3 || WC.trucks.filter(K => K.ph !== 'dead').length >= 4) return false;
+  { let bk = null, bd = 1e9; for (const K of WC.trucks) { const c = K.c; if (K.ph !== 'gone' || K.lost || c.fly || c.ut || !!K.bus !== bus) continue; const d = F.dist[c.w * 2 + (c.dir > 0 ? 1 : 0)]; if (d < bd) { bd = d; bk = K; } }
+    if (bk && bd < 1800) { bk.st = st; bk.F = F; bk.T = T; bk.ph = 'drive'; bk.t = 0; bk.stk = 0; bk.near = 0; bk.mp = null; bk.slow = 0; bk.free = 0; st.kei = bk; st.bus = bus; return true; } }
+  if (WC.trucks.filter(K => K.st).length >= LM.go || WC.trucks.filter(K => K.ph !== 'dead').length >= LM.all) return false;
   /* 出す所: 道のりで 200m より先、カメラ・自分の車から 200m 以上、見えていない所。いちばん近く着ける所 */
   let pick = null, pd = 1e9; const cx = camera.position.x, cz = camera.position.z;
-  for (let k = 0; k < F.dist.length; k++) { const dw = F.dist[k], w = W[k >> 1]; if (!(dw < 1800) || dw - w.L / 2 < 200 || dw - w.L / 2 > pd || w.L < 12) continue;
+  const tr = st.tries = (st.tries || 0) + 1, mn = tr > 8 ? 60 : tr > 3 ? 120 : 200, sr = tr > 8 ? 160 : 420;   /* 出す所が見つからない時は、少しずつ近く・見える所の近くまで許す (前は街なかで出せず、人が来ないままのことがあった) */
+  for (let k = 0; k < F.dist.length; k++) { const dw = F.dist[k], w = W[k >> 1]; if (!(dw < 1800) || dw - w.L / 2 < mn || dw - w.L / 2 > pd || w.L < 12) continue;
     const dir = k & 1 ? 1 : -1, [x, z, h0] = wayPose(w, w.L / 2), h = dir > 0 ? h0 : h0 + Math.PI, ln = w.oneway ? 0 : w.lane, X = x + Math.cos(h) * ln, Z = z - Math.sin(h) * ln;
-    if (Math.hypot(X - cx, Z - cz) < 200 || Math.hypot(X - S.x, Z - S.z) < 200 || Math.hypot(X - S.x, Z - S.z) > 470 || wcSeen(X, Z, 420)) continue;
+    if (Math.hypot(X - cx, Z - cz) < mn || Math.hypot(X - S.x, Z - S.z) < mn || Math.hypot(X - S.x, Z - S.z) > 470 + (tr > 8 ? 300 : 0) || wcSeen(X, Z, sr)) continue;
     if (traffic.some(o => Math.abs(o.x - X) < 12 && Math.abs(o.z - Z) < 12)) continue;
     pick = k; pd = dw - w.L / 2; }
   if (pick === null) return false;
-  const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(mdl, obj, 0xe2e2dc, lampMats); const bc = wcTruckDress(obj, mdl); carContactShadow(obj); obj.add(carBeam()); obj.traverse(o => { o.userData.noHit = 1; }); scene.add(obj);
+  const obj = mdl.obj.clone(true), lampMats = []; dressRealCar(bus ? { ...mdl, colors: [0xd4d8d0] } : mdl, obj, 0xe2e2dc, lampMats); const bc = bus && mdl.name !== 'truck_2t' ? wcBusDress(obj, mdl) : wcTruckDress(obj, mdl, bus);   /* バスは少しくすんだ白 (作業車らしく。真っ白にしない) */ carContactShadow(obj); obj.add(carBeam()); obj.traverse(o => { o.userData.noHit = 1; }); scene.add(obj);
   const c = { obj, lampMats, x: 0, z: 0, h: 0, rx: 0, rz: 0, rh: 0, hl: mdl.hl, heavy: mdl.heavy, kind: mdl.name, model: mdl.model };
   if (mdl.wheels) { c.rw = mdl.wheels.map(w => ({ o: obj.getObjectByName(w.name), front: w.front, r: w.r })).filter(w => w.o); c.wAxis = mdl.wAxis; c.wa = 0; } c.wheels = [];
   spawnCar(c, S.x, S.z, 0, 400); const w = W[pick >> 1]; c.w = pick >> 1; c.dir = pick & 1 ? 1 : -1; c.s = w.L / 2; c.nx = undefined; c.v = w.sp * 0.6; c.pull = c.pullT = 0; c.fly = null; c.ut = null;
   { const [x, z, h] = trafficLanePt(c, 0); c.x = x; c.z = z; c.h = h; obj.position.set(x, driveAt(x, z), z); obj.rotation.set(0, h, 0); }
-  const K = { c, st, F, T, bc, ph: 'drive', t: 0, stk: 0 }; c.wcK = K; traffic.push(c); WC.trucks.push(K); st.kei = K;
+  const K = { c, st, F, T, bc, ph: 'drive', t: 0, stk: 0, bus, len: bc.len || mdl.len || 3.4, hw: bc.hw || 0.74 }; c.wcK = K; traffic.push(c); WC.trucks.push(K); st.kei = K; st.bus = bus;
   return true;
 }
 function wcTruckDrop(K) { const c = K.c, i = traffic.indexOf(c); if (i >= 0) traffic.splice(i, 1); scene.remove(c.obj); K.ph = 'dead'; const st = K.st; K.st = null;
@@ -21210,12 +21250,18 @@ function wcTruckDrop(K) { const c = K.c, i = traffic.indexOf(c); if (i >= 0) tra
 /* 軽トラの動き: 走る (一般車と同じ) → 止まる所の 32m 手前から縁石へ寄せて止まる → 作業 → 車線へ戻って走り去る → 見えない所で消える */
 function wcTrucksStep(dt) {
   const W = typeof roadNet !== 'undefined' && roadNet ? roadNet.ways : null; if (!W) return;
-  for (let i = WC.trucks.length - 1; i >= 0; i--) { const K = WC.trucks[i], c = K.c, st = K.st; K.t += dt; wcBeaconStep(K.bc, dt);
+  for (let i = WC.trucks.length - 1; i >= 0; i--) { const K = WC.trucks[i], c = K.c, st = K.st; K.t += dt; wcBeaconStep(K.bc, dt, Math.hypot(c.x - camera.position.x, c.z - camera.position.z) < 200);
     if (K.ph === 'dead') { WC.trucks.splice(i, 1); continue; }
     const far = !wcSeen(c.x, c.z, 260) && Math.hypot(c.x - camera.position.x, c.z - camera.position.z) > 90;
     if (K.ph === 'drive') {
-      K.stk = c.v < 0.3 && !c.fly ? K.stk + dt : 0; if (c.fly) K.lost = 1;
+      K.stk = c.v < 0.3 && !c.fly ? K.stk + dt : 0; if (c.fly) K.lost = 1; if (K.free > 0) K.free -= dt;
+      /* のろのろ (25秒で 25m 未満): 止まっている判定 (stk) は少しでも動くと 0 に戻るので、進み具合でも見る (qa: 現場から 204m で 50秒ほとんど止まっていた) */
+      if (!K.mp) { K.mp = { x: c.x, z: c.z, t: K.t }; } else if (K.t - K.mp.t > 25) { const moved = Math.hypot(c.x - K.mp.x, c.z - K.mp.z); K.mp = { x: c.x, z: c.z, t: K.t };
+        if (moved < 25 && !c.fly) { K.slow = (K.slow || 0) + 1; if (K.F && K.F.dist[c.w * 2 + (c.dir > 0 ? 1 : 0)] < 150) K.stk = Math.max(K.stk, 10.5); else K.free = 10;   /* 現場の近く: その場で止める。遠く: 10秒だけ普通の車と同じ道選びで抜け出す */
+          if (K.slow >= 2 && !wcSeen(c.x, c.z, 260) && Math.hypot(c.x - camera.position.x, c.z - camera.position.z) > 60) { wcTruckDrop(K); WC.trucks.splice(i, 1); continue; } } else K.slow = 0; }   /* 2回続いて、見えていなければ消して出し直す */
       if ((K.lost || K.stk > 30 || K.t > 240) && far && Math.hypot(c.x - camera.position.x, c.z - camera.position.z) > 150) { wcTruckDrop(K); WC.trucks.splice(i, 1); continue; }   /* 迷った・ぶつけられた・動けない: 見えない所で消して、出し直す */
+      if (!c.fly && !c.ut && K.stk > 10 && !K.near && K.F && K.F.dist[c.w * 2 + (c.dir > 0 ? 1 : 0)] < 150) { const w = W[c.w], s2 = c.s + c.dir * 6;   /* 現場の手前 90m 以内で前がふさがって (自分の車・渋滞) 10秒動けない: その場で縁石に寄せて止め、人は歩いて行く */
+        if (s2 > 4 && s2 < w.L - 4) { K.T = wcKerbStop(c.w, c.dir, s2, K.bus); K.near = 1; } }
       if (!c.fly && c.w === K.T.w && c.dir === K.T.dir && !c.ut) { const rem = (K.T.ts - c.s) * c.dir;
         if (rem < 32 && rem > -2) { c.parked = true; c.hazard = false; c.nx = undefined; K.ph = 'park'; K.t = 0; K.p = { s0: c.s, D: Math.max(0.5, rem), v0: Math.max(2, c.v), o0: K.T.ln + (c.pull || 0) }; K.p.T = Math.max(2.5, 2 * K.p.D / K.p.v0); } } }
     else if (K.ph === 'work') { if (c.fly) K.hit = 1; }
@@ -21223,12 +21269,12 @@ function wcTrucksStep(dt) {
       if (c.fly) { K.ph = 'drive'; K.lost = 1; c.parked = false; K.bc.on = false; continue; }   /* ぶつけられて飛んだ */
       const P = K.p, w = W[c.w], u = Math.min(1, K.t / P.T); let al, lat, dal, dla, v;
       if (K.ph === 'park') { al = P.D * (1 - (1 - u) * (1 - u)); dal = 2 * P.D * (1 - u); lat = P.o0 + (K.T.off - P.o0) * (1 - Math.pow(1 - u, 3)); dla = 3 * (K.T.off - P.o0) * (1 - u) * (1 - u); v = P.v0 * (1 - u); }
-      else { if (!P.go) { P.go = !traffic.some(o => o !== c && !o.parked && !o.fly && o.w === c.w && o.dir === c.dir && (c.s - o.s) * c.dir > -3 && (c.s - o.s) * c.dir < 25); if (!P.go) { K.t = 0; continue; } }   /* 後ろから車が来ていれば待つ */
+      else { if (!P.go) { P.wt = (P.wt || 0) + dt; P.go = P.wt > 6 || !traffic.some(o => o !== c && !o.parked && !o.fly && o.v > 1.5 && o.w === c.w && o.dir === c.dir && (c.s - o.s) * c.dir > -3 && (c.s - o.s) * c.dir < 25); if (!P.go) { K.t = 0; continue; } }   /* 後ろから走って来る車があれば待つ (止まって待っている車は待たない・6秒まで。前は後ろで止まった車と互いに待ち続けた) */
         const e = u * u * (3 - 2 * u); al = P.D * u * u; dal = 2 * P.D * u + 0.05; lat = P.o0 + (K.T.ln - P.o0) * e; dla = (K.T.ln - P.o0) * 6 * u * (1 - u); v = 2 * P.D * u / P.T; }
       const s = Math.max(0, Math.min(w.L, P.s0 + c.dir * al)), [x, z, h0] = wayPose(w, s), h = c.dir > 0 ? h0 : h0 + Math.PI;
       c.x = x + Math.cos(h) * lat; c.z = z - Math.sin(h) * lat; c.h = h + Math.atan2(dla, Math.max(0.3, dal)) * 0.6; c.s = s; c.v = v; c.py = driveAt(c.x, c.z); c.obj.position.set(c.x, c.py, c.z); c.obj.rotation.set(0, c.h, 0);
       if (c.rw && c.rw.length && c.wAxis) { c.wa += v * dt / c.rw[0].r; for (const r of c.rw) { _wq2.setFromAxisAngle(c.wAxis, c.wa); r.o.quaternion.copy(_wq2); } }
-      if (u >= 1 && K.ph === 'park') { K.ph = 'work'; c.hazard = true; K.bc.on = true; K.to = new THREE.Vector3(c.x, c.py, c.z); K.h = c.h; if (st && !st.setup) { st.setup = 1; st.ts = st.t; wcCrewSetup(st); } }
+      if (u >= 1 && K.ph === 'park') { K.ph = 'work'; c.hazard = true; K.bc.on = true; K.bc.road = !!(st && st.road); K.to = new THREE.Vector3(c.x, c.py, c.z); K.h = c.h; if (st && !st.setup) { st.setup = 1; st.ts = st.t; wcCrewSetup(st); } }
       else if (u >= 1) { c.parked = false; c.hazard = false; c.py = undefined; c.v = Math.max(3, v); c.pull = c.pullT = 0; c.nx = undefined; c.h = h; K.F = null; K.ph = 'gone'; K.t = 0; K.bc.on = false; K.st = null; if (st) { st.kei = null; wcSiteEnd(st); const j = WC.sites.indexOf(st); if (j >= 0) WC.sites.splice(j, 1); } } }
     else if (K.ph === 'gone') { const d = Math.hypot(c.x - camera.position.x, c.z - camera.position.z), dS = Math.hypot(c.x - S.x, c.z - S.z);   /* 仕事の後は一般車として走り続け、遠く (カメラ・自分の車から 380m 以上) の見えない所まで行ったら消す。迷ったら見えない所で消す */
       if ((far && d > 380 && dS > 380) || (K.lost && far && d > 150) || (c.fly && K.lost && far)) { wcTruckDrop(K); WC.trucks.splice(i, 1); } }   /* 見えない所まで走ったら消す */
@@ -21240,13 +21286,85 @@ function wcTruckLeave(K) { if (!K || K.ph !== 'work') return; const c = K.c; if 
   const w = roadNet.ways[c.w], room = c.dir > 0 ? w.L - c.s : c.s; K.ph = 'out'; K.t = 0; K.bc.on = false; c.hazard = false; K.p = { s0: c.s, o0: K.T.off, D: Math.max(3, Math.min(14, room - 1)) }; K.p.T = Math.sqrt(2 * K.p.D / 1.6); }
 function wcCrewSetup(st) {
   const K = st.kei, d = K.to.clone().add(new THREE.Vector3(Math.cos(K.h) * 1.1, 0, -Math.sin(K.h) * 1.1));   /* 運転台の横から降りる */
+  st.door = d.clone(); if (K.bus) return wcCrewBus(st, K);
   if (!st.road) {   /* コーン・バリケード (壊した所の前を囲う)、人 2人 */
     const e = Math.max(3, st.ext + 1); for (let b = -e; b <= e + 0.01; b += e / 2) wcAdd(st, wsConeQ(wcAt(st, 3.2, b)));
     if (typeof wsBarricade === 'function') { const n0 = scene.children.length; const q = wcAt(st, 3.6, 0); wsBarricade(q.x, q.z, q.y, Math.atan2(st.U.x, st.U.z) + Math.PI / 2); const bo = scene.children[n0]; if (bo) { scene.remove(bo); wcAdd(st, bo); } }
     wcPerson(st, d.clone(), K.h, { kind: 'walk', to: wcAt(st, 1.4, 0.8), then: 'sweep' }); wcPerson(st, d.clone(), K.h, { kind: 'walk', to: wcAt(st, 2.4, -1.6), then: 'look' });
-  } else { const c = st.c; for (let a = 0; a < 4; a++) { const x = c.x + Math.cos(a * 1.57 + 0.4) * 2.4, z = c.z + Math.sin(a * 1.57 + 0.4) * 2.4; wcAdd(st, wsConeQ(new THREE.Vector3(x, groundAt(x, z), z))); }
-    wcPerson(st, d.clone(), K.h, { kind: 'walk', to: new THREE.Vector3(c.x + 0.9, groundAt(c.x, c.z), c.z + 0.6), then: 'sweep' }); }
+    wcPerson(st, d.clone(), K.h, { kind: 'wait', t: 0.8, next: { kind: 'walk', to: d.clone().add(new THREE.Vector3(-Math.sin(K.h) * (K.len / 2 + 2.5), 0, -Math.cos(K.h) * (K.len / 2 + 2.5))), then: 'guide' } });   /* 3人目: 軽トラの後ろで旗を振って車を誘導 */
+  } else { const c = st.c; wcZone(st, K);
+    wcPerson(st, d.clone(), K.h, { kind: 'walk', to: new THREE.Vector3(c.x + 0.9, groundAt(c.x, c.z), c.z + 0.6), then: 'sweep' });
+    wcPerson(st, d.clone(), K.h, { kind: 'wait', t: 0.6, next: { kind: 'walk', to: new THREE.Vector3(c.x - 1.2, groundAt(c.x - 1.2, c.z - 0.8), c.z - 0.8), then: 'sweep' } }); }   /* 道の物の現場も 2人 (前は 1人で、軽トラの陰に隠れると誰もいないように見えた) */
 }
+/* 作業員の軽バン: 左のスライドドアから 1人ずつ降りて、コーン・バリケード・足場のパイプ・ブルーシートを持って散らばる。
+   コーンとバリケードは運んだ人が置いた時に出る。足場の人は組み上がると 1段目の板の上に上がる。旗で車を誘導する人、掃く人も */
+function wcCrewBus(st, K) {
+  const fx = Math.sin(K.h), fz = Math.cos(K.h), lx = Math.cos(K.h), lz = -Math.sin(K.h), dz = K.c.kind === 'truck_2t' ? K.len / 2 - 1.0 : -0.1, d = K.to.clone().add(new THREE.Vector3(lx * (K.hw + 0.35) + fx * dz, 0, lz * (K.hw + 0.35) + fz * dz));   /* 軽バンは左のスライドドア (真ん中あたり)、2t は運転台の左の扉 */
+  d.y = groundAt(d.x, d.z); st.door = d; const e = Math.max(3, st.ext + 1), N = wcMob() ? 3 : 4;   /* 軽バンに乗れる 4人 */
+  const H = WC.hold || (WC.hold = { pipe: new THREE.CylinderGeometry(0.024, 0.024, 2.4, 6), roll: new THREE.CylinderGeometry(0.11, 0.11, 1.2, 10), bar: new THREE.BoxGeometry(1.1, 0.5, 0.06) });
+  const held = (P, k) => { let m; if (k === 'cone') { m = wsConeQ(new THREE.Vector3()); m.scale.setScalar(0.85); m.position.set(0, 0.62, 0.34); }
+    else { m = new THREE.Group(); if (k === 'pipe') for (let j = 0; j < 3; j++) { const q = new THREE.Mesh(H.pipe, wcMat(0xa8acb0, 0.35)); q.rotation.x = Math.PI / 2; q.position.set(-0.05 + j * 0.05, 0, 0); m.add(q); } else if (k === 'roll') { const q = new THREE.Mesh(H.roll, wcMat(0x23508f, 0.85)); q.rotation.z = Math.PI / 2; m.add(q); } else { const q = new THREE.Mesh(H.bar, wcMat(0xe8e0c8, 0.6)); m.add(q); const r = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.12, 0.065), wcMat(0xd7432f, 0.6)); r.position.y = 0.1; m.add(r); }
+      m.position.set(0, k === 'pipe' ? 1.45 : 0.95, k === 'pipe' ? 0.05 : 0.32); }
+    m.traverse(o => { o.userData.noHit = 1; }); P.g.add(m); P.held = m; };
+  const jobs = [
+    { to: wcAt(st, 3.2, -e), put: 'cone', next: [wcAt(st, 3.2, -e / 2), wcAt(st, 3.2, 0)], hold: 'cone', then: 'sweep' },
+    { to: wcAt(st, 3.2, e / 2), put: 'cone', next: [wcAt(st, 3.2, e), wcAt(st, 3.6, 0)], hold: 'cone', puts: ['cone', 'cone', 'bar'], then: 'guide2' },
+    { to: wcAt(st, 1.05, -e * 0.45), hold: 'pipe', then: 'build', up: 1 },
+    { to: wcAt(st, 1.05, e * 0.45), hold: 'pipe', then: 'build', up: 1 },
+    { to: wcAt(st, 1.6, 0), hold: 'roll', then: 'build' },
+    { to: wcAt(st, 2.4, -1.2), then: 'sweep' },
+    { to: wcAt(st, 4.4, e + 3), then: 'guide' },
+    { to: wcAt(st, 1.7, -e * 0.85), hold: 'pipe', then: 'build' },
+    { to: wcAt(st, 2.2, e * 0.8), then: 'look' }];
+  const use = N >= 4 ? [jobs[0], jobs[2], jobs[4], jobs[5]] : [jobs[0], jobs[2], jobs[4]];   /* コーンを運んで置く・足場のパイプ・シート・掃く */
+  use.forEach((j, k) => { const P = wcPerson(st, d.clone(), K.h + Math.PI / 2, { kind: 'wait', t: 0.3 + k * 0.55, next: { kind: 'walk', to: j.to, then: j.then, put: j.put, puts: j.puts ? j.puts.slice() : null, next: j.next ? j.next.slice() : null, up: j.up } }); if (!P) return; P.g.visible = false; if (j.hold) held(P, j.hold); });
+}
+/* 運んだ物を置く (コーン・バリケード) */
+function wcPut(st, P, k) {
+  const at = P.g.position; if (k === 'bar') { if (typeof wsBarricade === 'function') { const n0 = scene.children.length; wsBarricade(at.x, at.z, at.y, Math.atan2(st.U.x, st.U.z) + Math.PI / 2); const bo = scene.children[n0]; if (bo) { scene.remove(bo); wcAdd(st, bo); } } }
+  else wcAdd(st, wsConeQ(at.clone()));
+}
+/* 道の作業の規制 (ユーザー「規制線とか、光る三角コーンとか置いて作業中みたいに」): 軽トラの後ろから車線へ斜めにすぼめるコーンの列 (テーパー)・コーンの間のコーンバー・
+   頭のランプが点滅する光るコーン・現場のまわりの規制線のテープ。重くしないよう、種類ごとに 1つの InstancedMesh (コーン 3・ランプ 1・バー 1)・テープ 1・光 2 (交互に点滅) で、1現場 8 draw call */
+function wcZoneRes() {
+  if (WC.zr) return WC.zr; const a = new THREE.CylinderGeometry(0.03, 0.16, 0.66, 10); a.translate(0, 0.39, 0); const b = new THREE.CylinderGeometry(0.075, 0.105, 0.13, 10); b.translate(0, 0.46, 0); const c = new THREE.BoxGeometry(0.38, 0.05, 0.38); c.translate(0, 0.025, 0);
+  const stripe = (c1, c2, w, h) => { const t = wcCanvas(64, (g, n) => { g.fillStyle = c1; g.fillRect(0, 0, n, n); g.fillStyle = c2; for (let x = 0; x < n; x += 32) g.fillRect(x, 0, 16, n); }); t.wrapS = THREE.RepeatWrapping; return t; };
+  const lamp = new THREE.CylinderGeometry(0.055, 0.055, 0.07, 8); lamp.translate(0, 0.76, 0);
+  const glow = wcCanvas(32, (g, n) => { const r = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2); r.addColorStop(0, 'rgba(255,190,60,1)'); r.addColorStop(0.3, 'rgba(255,130,20,0.5)'); r.addColorStop(1, 'rgba(255,90,0,0)'); g.fillStyle = r; g.fillRect(0, 0, n, n); });
+  const pm = () => new THREE.PointsMaterial({ map: glow, size: 0.9, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
+  return (WC.zr = { cone: mergeGeometries([a, b, c], true), coneM: [wcMat(0xff5a1c, 0.5), wcMat(0xd9dad4, 0.3), wcMat(0x222326)], lamp, lampM: new THREE.MeshStandardMaterial({ color: 0xffa020, emissive: 0xff8a00, emissiveIntensity: 0.3, roughness: 0.3 }),
+    bar: new THREE.BoxGeometry(1, 0.045, 0.045), barM: new THREE.MeshStandardMaterial({ map: stripe('#e8c21a', '#1d1d1f'), roughness: 0.6 }), tapeT: stripe('#d42a22', '#dcd9d0'), pA: pm(), pB: pm() });
+}
+function wcZone(st, K) {
+  const R = wcZoneRes(), fx = Math.sin(K.h), fz = Math.cos(K.h), lx = Math.cos(K.h), lz = -Math.sin(K.h), O = K.to, L = K.len || 3.4;
+  const at = (a, b) => { const x = O.x + fx * a + lx * b, z = O.z + fz * a + lz * b; return new THREE.Vector3(x, typeof driveAt === 'function' ? driveAt(x, z) : groundAt(x, z), z); };
+  const c = st.c, as = (c.x - O.x) * fx + (c.z - O.z) * fz, bIn = Math.min(-1.5, (K.T.ln - 1.6) - K.T.off), bK = 0.95;   /* bIn: 車線の内側の端 (軽トラから見て右)、bK: 縁石側 */
+  const a0 = -L / 2 - 22, a1 = -L / 2 - 4, a2 = Math.max(as + 5, L / 2 + 4), a3 = a2 + 7, P = [];
+  for (let a = a0; a < a1; a += 2.6) P.push([a, bK + (bIn - bK) * (a - a0) / (a1 - a0)]);   /* すぼめる所 (テーパー) */
+  for (let a = a1; a < a2; a += 3.4) P.push([a, bIn]); P.push([a2, bIn]);
+  for (let a = a2 + 2.4; a < a3; a += 2.4) P.push([a, bIn + (bK - bIn) * (a - a2) / (a3 - a2)]);
+  const pts = P.map(([a, b]) => at(a, b)), lit = pts.map((p, i) => i % 2 === 0);   /* 1つおきに光るコーン */
+  /* 現場のまわりの規制線 (4隅に光るコーン、間にテープ) */
+  const r = 2.3, ux = fx, uz = fz, vx = lx, vz = lz, sq = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([a, b]) => { const x = c.x + ux * a + vx * b, z = c.z + uz * a + vz * b; return new THREE.Vector3(x, groundAt(x, z), z); });
+  const all = pts.concat(sq), allLit = lit.concat([1, 1, 1, 1]);
+  const im = new THREE.InstancedMesh(R.cone, R.coneM, all.length), lm = new THREE.InstancedMesh(R.lamp, R.lampM, allLit.filter(Boolean).length), M = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+  const gA = [], gB = []; let li = 0;
+  all.forEach((p, i) => { q.setFromAxisAngle(_wcY, Math.random() * 6.28); M.compose(p, q, one); im.setMatrixAt(i, M); if (allLit[i]) { lm.setMatrixAt(li++, M); (li % 2 ? gA : gB).push(p.x, p.y + 0.8, p.z); } });
+  im.castShadow = !MOB; wcAdd(st, im); wcAdd(st, lm);
+  for (const [arr, pm] of [[gA, R.pA], [gB, R.pB]]) if (arr.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); const o = new THREE.Points(g, pm); o.frustumCulled = false; wcAdd(st, o); }
+  /* コーンバー: 隣どうしのコーンの頭の下 (高さ 0.62) をつなぐ */
+  const bars = new THREE.InstancedMesh(R.bar, R.barM, pts.length - 1), d = new THREE.Vector3();
+  for (let i = 0; i + 1 < pts.length; i++) { const p0 = pts[i], p1 = pts[i + 1]; d.subVectors(p1, p0); const len = d.length(); q.setFromUnitVectors(new THREE.Vector3(1, 0, 0), d.normalize()); M.compose(new THREE.Vector3((p0.x + p1.x) / 2, (p0.y + p1.y) / 2 + 0.6, (p0.z + p1.z) / 2), q, new THREE.Vector3(len - 0.2, 1, 1)); bars.setMatrixAt(i, M); }
+  wcAdd(st, bars);
+  /* 規制線のテープ (4隅のコーンの頭をつなぐ帯) */
+  const tp = [], tu = [], ti = []; let u = 0; for (let k = 0; k < 4; k++) { const p0 = sq[k], p1 = sq[(k + 1) % 4], n = tp.length / 3, len = p0.distanceTo(p1);
+    tp.push(p0.x, p0.y + 0.66, p0.z, p0.x, p0.y + 0.58, p0.z, p1.x, p1.y + 0.66, p1.z, p1.x, p1.y + 0.58, p1.z); tu.push(u, 1, u, 0, u + len / 0.5, 1, u + len / 0.5, 0); u += len / 0.5; ti.push(n, n + 1, n + 2, n + 1, n + 3, n + 2); }
+  const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3)); tg.setAttribute('uv', new THREE.Float32BufferAttribute(tu, 2)); tg.setIndex(ti); tg.computeVertexNormals();
+  wcAdd(st, new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ map: R.tapeT, side: THREE.DoubleSide, roughness: 0.7 })));
+}
+const _wcY = new THREE.Vector3(0, 1, 0);
+/* 光るコーン・矢印板の点滅 (全部の現場で 1つのタイマー) */
+function wcBlink(dt) { const R = WC.zr; WC.bt = ((WC.bt || 0) + dt) % 0.9; const on = WC.bt < 0.45; if (R) { R.pA.opacity = on ? 0.95 : 0; R.pB.opacity = on ? 0 : 0.95; R.lampM.emissiveIntensity = 1.6; } if (WC.arM) WC.arM.emissiveIntensity = WC.bt % 0.45 < 0.3 ? 2.2 : 0.15; }
 /* ブルーシート (上から下へ広げる)・足場 (下の段から組む) */
 function wcSheet(st) {
   let top = 3.2; for (const H of st.holes) top = Math.max(top, H.O.y - st.gy + H.r + 0.8); const w = st.ext * 2 + 1.5, h = top + 0.4;
@@ -21278,6 +21396,7 @@ function wcFix(st) {
   for (const H of st.holes) { const j = WC.holes.indexOf(H); if (j >= 0) WC.holes.splice(j, 1); scene.remove(H.mesh); H.mesh.geometry.dispose(); H.mesh.material.dispose(); }
   for (const [M, i, gen] of st.marks) if (M.gen[i] === gen) { M.im.setMatrixAt(i, _wcM.makeScale(0, 0, 0)); M.im.instanceMatrix.needsUpdate = true; }
   for (const k of st.cells) WC.cells.delete(k); st.holes = []; st.marks = []; st.fixed = true;
+  if (!st.road) for (let i = WC.hang.length - 1; i >= 0; i--) { const H = WC.hang[i], q = H.g.getWorldPosition(_wcV2); if (Math.hypot(q.x - st.x, q.z - st.z) < st.ext + 5) { scene.remove(H.g); WC.hang.splice(i, 1); } }   /* 垂れ下がった看板・ひさしも直す (外す) */
   if (st.road) for (const it of st.items) if (it.down) { const j = HIT.down.indexOf(it); if (j >= 0) HIT.down.splice(j, 1); hitRestore(it); }
   if (st.road) for (const it of st.items) it.crew = 0;
 }
@@ -21294,27 +21413,41 @@ function wcRoadScan() {
     WC.sites.push({ id: (WC.sid = (WC.sid || 0) + 1), road: 1, x: it.x, z: it.z, c: { x: it.x, z: it.z }, gy: groundAt(it.x, it.z), N: new THREE.Vector3(1, 0, 0), U: new THREE.Vector3(0, 0, 1), t: 0, stage: 0, items, truckAt: tA, rH, marks: [], holes: [], cells: new Set(), ext: 2, objs: [], ppl: [] });
     return; }
 }
+function wcUnbuild(dt) {
+  for (let i = WC.unb.length - 1; i >= 0; i--) { const U = WC.unb[i]; U.t += dt;
+    if (U.sh) { U.sh.scale.y = Math.max(0.01, 1 - U.t / 2.2); if (U.t > 2.2) { scene.remove(U.sh); U.sh = null; } }
+    if (U.sc && U.t > 1.2) { const L = U.lv || [], k = Math.floor((U.t - 1.2) / 0.5); for (let j = 0; j < L.length; j++) if (j >= L.length - k) L[j].visible = false; if (k >= L.length) { scene.remove(U.sc); U.sc = null; } }
+    if (!U.sh && !U.sc) WC.unb.splice(i, 1); }
+}
 function wcSitesStep(dt) {
-  wcSweepStep(dt); wcTrucksStep(dt); WC.rs = (WC.rs || 0) + dt; if (WC.rs > 2) { WC.rs = 0; wcRoadScan(); if (typeof HIT !== 'undefined' && HIT.LIFE < 300) HIT.LIFE = 300; }   /* 戻すのは工事の人に任せる (前は 45秒で離れた所の物が勝手に戻った。300秒は保険) */
+  wcSweepStep(dt); wcTrucksStep(dt); wcUnbuild(dt); wcBlink(dt); WC.rs = (WC.rs || 0) + dt; if (WC.rs > 2) { WC.rs = 0; wcRoadScan(); if (typeof HIT !== 'undefined' && HIT.LIFE < 300) HIT.LIFE = 300; }   /* 戻すのは工事の人に任せる (前は 45秒で離れた所の物が勝手に戻った。300秒は保険) */
   const T = WC.T;
   for (let i = WC.sites.length - 1; i >= 0; i--) { const st = WC.sites[i]; st.t += dt; const t = st.t;
-    const aT = st.road ? 0 : T.arrive, fixT = st.road ? T.roadWork : T.repair ? T.fix : T.bDone, leaveT = st.road ? T.roadWork + 3 : T.repair ? T.leave : T.bLeave, tt = st.setup ? t - st.ts : -1;   /* tt: 軽トラが着いてからの秒 */
+    const f = st.bus ? 0.8 : 1, aT = st.road ? 0 : T.arrive, fixT = st.road ? T.roadWork : T.repair ? T.fix * f : T.bDone, leaveT = st.road ? T.roadWork + 3 : T.repair ? T.leave * f : T.bLeave, tt = st.setup ? t - st.ts : -1;   /* f: 作業員のバスの現場は人が多いので早い */   /* tt: 軽トラが着いてからの秒 */
     if (st.stage === 0 && t > aT && !(st.dT > t)) { if (wcCrewIn(st)) st.stage = 1; else st.dT = t + 4; }   /* 出せる所が無ければ 4秒あとにもう一度 */
     for (const P of st.ppl) { const J = P.job; P.ph += dt; const tt = P.ph;   /* 人の動き */
-      if (J.kind === 'walk') { const d = _wcV.subVectors(J.to, P.g.position); d.y = 0; const L = d.length(); if (L < 0.08) { J.kind = J.then; P.legR.rotation.x = P.legL.rotation.x = P.armR.rotation.x = P.armL.rotation.x = 0; } else { P.g.position.addScaledVector(d.normalize(), Math.min(L, 1.3 * dt)); P.g.position.y = groundAt(P.g.position.x, P.g.position.z); P.g.rotation.y = Math.atan2(d.x, d.z); const sw = 0.5 * Math.sin(tt * 7.5); P.legR.rotation.x = sw; P.legL.rotation.x = -sw; P.armR.rotation.x = -sw * 0.8; P.armL.rotation.x = sw * 0.8; } }
+      if (J.kind === 'wait') { J.t -= dt; if (J.t <= 0) { P.g.visible = true; P.job = J.next; } continue; }   /* 軽バンから 1人ずつ降りる */
+      if (J.kind === 'walk') { const d = _wcV.subVectors(J.to, P.g.position); d.y = 0; const L = d.length(); if (L < 0.08) {
+          if (J.put) { wcPut(st, P, J.puts ? J.puts.shift() || J.put : J.put); }   /* 運んだコーン・バリケードを置く */
+          if (J.next && J.next.length) { J.to = J.next.shift(); continue; }
+          if (P.held) { P.g.remove(P.held); P.held = null; } J.kind = J.then; P.legR.rotation.x = P.legL.rotation.x = P.armR.rotation.x = P.armL.rotation.x = 0; } else { P.g.position.addScaledVector(d.normalize(), Math.min(L, 1.3 * dt)); P.g.position.y = groundAt(P.g.position.x, P.g.position.z); P.g.rotation.y = Math.atan2(d.x, d.z); const sw = 0.5 * Math.sin(tt * 7.5); P.legR.rotation.x = sw; P.legL.rotation.x = -sw; if (P.held) P.armR.rotation.x = P.armL.rotation.x = -1.05 + sw * 0.1; else { P.armR.rotation.x = -sw * 0.8; P.armL.rotation.x = sw * 0.8; } } }   /* 物を持っている時は腕を前に */
       else if (J.kind === 'sweep') { const c = (tt % 2) / 2; P.body.rotation.x = 0.45 + 0.15 * Math.sin(c * 6.283); P.armR.rotation.x = P.armL.rotation.x = -0.8 - 0.4 * Math.sin(c * 6.283); P.g.rotation.y += Math.sin(tt * 0.6) * dt * 0.6; }
+      else if (J.kind === 'build') { P.g.rotation.y = Math.atan2(-st.N.x, -st.N.z); const c = Math.max(0, Math.sin(tt * 5.2)); P.armR.rotation.x = -1.5 - 0.7 * c; P.armL.rotation.x = -1.15 - 0.15 * Math.sin(tt * 1.3); P.body.rotation.x = -0.05; P.head.rotation.x = -0.25;   /* 足場を組む・壁を直す (金づち・手を上へ) */
+        if (J.up && st.scLv && st.scI >= 1) { const gy = groundAt(P.g.position.x, P.g.position.z) + 1.82; P.g.position.y = Math.min(gy, P.g.position.y + dt * 1.2); } }   /* 足場ができたら 1段目の板の上に上がる */
+      else if (J.kind === 'guide' || J.kind === 'guide2') { P.g.rotation.y = Math.atan2(st.U.x, st.U.z) * (J.kind === 'guide' ? 1 : -1); P.armR.rotation.x = -1.3 + 0.9 * Math.sin(tt * 2.6); P.armL.rotation.x = -0.15; P.head.rotation.y = 0.5 * Math.sin(tt * 0.5); }   /* 旗で車を誘導 */
       else if (J.kind === 'look') { P.head.rotation.y = 0.7 * Math.sin(tt * 0.3); P.armR.rotation.x = -0.3 - 0.4 * Math.max(0, Math.sin(tt * 0.7)); P.g.rotation.y = Math.atan2(-st.N.x, -st.N.z); } }
     if (st.setup && st.stage < 4) { st.swT = (st.swT || 0) + dt; if (st.swT > 1.1) { st.swT = 0; wcSweepOne(st, st.road ? 16 : 14); } }
-    if (!st.road && T.repair && st.stage === 1 && st.setup && tt > T.sheet) { st.stage = 2; wcSheet(st); }
+    if (!st.road && T.repair && st.stage === 1 && st.setup && tt > T.sheet * (st.bus ? 1.1 : 1)) { st.stage = 2; wcSheet(st); }
     if (st.sheet && st.sheet.scale.y < 1) st.sheet.scale.y = Math.min(1, st.sheet.scale.y + dt / 2.5);
-    if (!st.road && st.stage === 2 && tt > T.scaf) { st.stage = 3; wcScaffold(st); st.scI = 0; st.scT = 0; }
-    if (st.scLv && st.scI < st.scLv.length) { st.scT += dt; if (st.scT > 1.6) { st.scT = 0; st.scLv[st.scI++].visible = true; if (typeof sndOk === 'function' && sndOk() && SND.knock) SND.knock('metal', 3, st.x, st.z); } }
+    if (!st.road && st.stage === 2 && tt > T.scaf * (st.bus ? 0.85 : 1)) { st.stage = 3; wcScaffold(st); st.scI = 0; st.scT = 0; }
+    if (st.scLv && st.scI < st.scLv.length) { st.scT += dt; if (st.scT > (st.bus ? 0.9 : 1.6)) { st.scT = 0; st.scLv[st.scI++].visible = true; if (typeof sndOk === 'function' && sndOk() && SND.knock) SND.knock('metal', 3, st.x, st.z); } }
     if (st.stage >= 1 && st.stage < 4 && st.setup && tt > fixT) { st.stage = 4; if (st.road || T.repair) wcFix(st); }
     if (st.stage === 4 && tt > leaveT) { st.stage = 5;   /* 片付けて帰る: シート・足場・コーンを外し、人は軽トラへ */
-      const keep = o => st.ppl.some(P => P.g === o); for (const o of st.objs) if (!keep(o)) { if (!st.road && !T.repair && o !== st.sheet && o !== st.scaf) (WC.keep || (WC.keep = [])).push(o); else scene.remove(o); }   /* 建物の現場: コーンとバリケードは置いたまま帰る */ st.objs = st.objs.filter(keep); st.sheet = null; st.scLv = null;
-      const kt = st.kei && st.kei.to ? st.kei.to : wcAt(st, 4, 0); for (const P of st.ppl) P.job = { kind: 'walk', to: kt.clone(), then: 'gone' }; }
+      const keep = o => st.ppl.some(P => P.g === o); if (st.sheet || st.scaf) WC.unb.push({ sh: st.sheet, sc: st.scaf, lv: st.scLv, t: 0 });   /* シートは巻き上げ、足場は上の段から外す (wcUnbuild) */
+      for (const o of st.objs) if (!keep(o)) { if (o === st.sheet || o === st.scaf) continue; if (!st.road && !T.repair) (WC.keep || (WC.keep = [])).push(o); else scene.remove(o); }   /* 建物の現場: コーンとバリケードは置いたまま帰る */ st.objs = st.objs.filter(keep); st.sheet = null; st.scLv = null;
+      const kt = st.door || (st.kei && st.kei.to) || wcAt(st, 4, 0); for (const P of st.ppl) { if (P.held) { P.g.remove(P.held); P.held = null; } P.g.visible = true; P.g.position.y = groundAt(P.g.position.x, P.g.position.z); P.job = { kind: 'walk', to: kt.clone(), then: 'gone' }; } }
     if (st.stage === 5 && st.ppl.every(P => P.job.kind === 'gone')) { for (const P of st.ppl) scene.remove(P.g); st.ppl = []; st.stage = 6; const K = st.kei, nb = K && K.ph === 'work' ? WC.sites.find(o => o !== st && o.stage === 0 && Math.hypot((o.road ? o.c.x : o.x) - K.c.x, (o.road ? o.c.z : o.z) - K.c.z) < 45) : null;
-      if (nb) { K.st = nb; nb.kei = K; nb.stage = 1; nb.setup = 1; nb.ts = nb.t; st.kei = null; wcCrewSetup(nb); wcSiteEnd(st); WC.sites.splice(i, 1); continue; }   /* すぐ近くに待っている現場があれば、止めたまま続けてそこを片付ける (同じ軽トラ・同じ人) */
+      if (nb) { K.st = nb; nb.kei = K; nb.bus = !!K.bus; nb.stage = 1; nb.setup = 1; nb.ts = nb.t; st.kei = null; wcCrewSetup(nb); wcSiteEnd(st); WC.sites.splice(i, 1); continue; }   /* すぐ近くに待っている現場があれば、止めたまま続けてそこを片付ける (同じ軽トラ・同じ人) */
       if (K) wcTruckLeave(K); else { wcSiteEnd(st); WC.sites.splice(i, 1); continue; } }   /* 乗ったら軽トラが車線へ戻って走り去る (wcTrucksStep が現場を閉じる) */
   }
 }
