@@ -298,7 +298,7 @@ input[type=range]{accent-color:#e6e8ea}
     </div>
     <div><div class="lbl">上位10人</div><ol class="ranklist" id="rankResult"></ol></div>
   </div>
-  <div class="credit" style="margin-top:14px">ランキング1位の走りが、次のレースで青い半透明のゴーストとして走ります（バス・愛大南コースだけ）。</div>
+  <div class="credit" style="margin-top:14px">ランキング1位の走りが、次のレースで青い半透明のゴーストとして走ります（コースごと。最強号では自己ベストだけ）。</div>
 </div></div>
 
 <div id="loading"><div class="aer"></div><div id="loadcredit">航空写真：国土地理院</div><div class="box">
@@ -475,9 +475,9 @@ async function loadTex1(url, expect) {
 const canvas = $('view');
 /* 深さ: 逆向きの深さ (reversed-Z: 近い所を 1、遠い所を 0 にして、浮動小数の深さで遠くまで細かく分ける)。前の対数の深さ (logarithmicDepthBuffer) は
    画素ごとに深さを書き換えるので GPU の「隠れて見えない所を先に省く」が効かず、描くのが倍ほど重かった。見た目は同じ (遠くのちらつきも出ない)。
-   EXT_clip_control が無い・スマホ・?norz では前の対数の深さのまま。three.js r169 と同じやり方を r160 に入れる (GL の呼び出しを包む): 深さの比べ方を逆に・消す値を 0 に・
+   EXT_clip_control が無い・?norz では前の対数の深さのまま (スマホも EXT_clip_control があれば逆向き。iPhone などの GPU は画素ごとに深さを書くと「隠れた所を省く」が止まるので、PC より効く)。three.js r169 と同じやり方を r160 に入れる (GL の呼び出しを包む): 深さの比べ方を逆に・消す値を 0 に・
    投影行列の z を 0..1 の逆向きに・空 (z = w で一番奥に置く) をほぼ 0 に (ちょうど 0 だと切り落とされて空が黒くなった)。影の地図は前の向きのまま描く (影の比べ方を変えないため) */
-const RZ = (() => { if (MOB || /[?&]norz\b/.test(location.search)) return null; try { const c = document.createElement('canvas').getContext('webgl2'), ok = !!(c && c.getExtension('EXT_clip_control')), lc = c && c.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); return ok ? { on: false } : null; } catch (e) { return null; } })();
+const RZ = (() => { if (/[?&]norz\b/.test(location.search)) return null; try { const c = document.createElement('canvas').getContext('webgl2'), ok = !!(c && c.getExtension('EXT_clip_control')), lc = c && c.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); return ok ? { on: false } : null; } catch (e) { return null; } })();
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOB, powerPreference: 'high-performance', logarithmicDepthBuffer: !RZ });
 /* 写真のテクスチャ (sRGB) を GPU に送るのを速くする: three は texStorage2D (先に入れ物だけ作る) → texSubImage2D (絵を入れる) で送るが、Mac (ANGLE Metal) では
    sRGB でこれをすると 2048 角 1枚に約35ms かかり、最初の景色を描く時に写真 53枚で約1.9秒止まっていた。入れ物を作ったすぐ後に同じテクスチャへ絵全体を入れる時だけ、
@@ -530,9 +530,18 @@ const sky = new Sky(); sky.scale.setScalar(45000); scene.add(sky);
 /* 夜空: 真っ黒ではなく、街明かりで少し明るい紺。地平線のあたりは街の明かりが映って少し赤みのある灰紫 (夜だけ Sky の代わりに出す) */
 const nightSky = new THREE.Mesh(new THREE.SphereGeometry(28000, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-  fragmentShader: `varying vec3 vP; void main(){ float h = normalize(vP).y;
-    vec3 zen = vec3(0.012, 0.02, 0.06), mid = vec3(0.03, 0.045, 0.11), hor = vec3(0.085, 0.075, 0.12);
-    vec3 c = mix(hor, mid, smoothstep(0.0, 0.12, h)); c = mix(c, zen, smoothstep(0.12, 0.6, h)); if (h < 0.0) c = hor * 0.8;
+  fragmentShader: `varying vec3 vP;
+    float nsH(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+    void main(){ vec3 d = normalize(vP); float h = d.y;
+    vec3 zen = vec3(0.008, 0.017, 0.062), mid = vec3(0.026, 0.05, 0.125), hor = vec3(0.1, 0.082, 0.118);
+    vec3 c = mix(hor, mid, smoothstep(0.0, 0.14, h)); c = mix(c, zen, smoothstep(0.14, 0.62, h)); if (h < 0.0) c = hor * 0.8;
+    c += vec3(0.05, 0.03, 0.018) * exp(-max(h, 0.0) * 22.0);   /* 地平線のすぐ上: 街明かりを映した暖かいかすみ (アニメの夏の夜空の色) */
+    /* 星: 方向を 3次元の升目に分け、升目に1つの点。大きさは画面の画素 (fwidth) で決めるので、どの距離・解像度でも 1〜2画素の丸い点 (ぎざぎざ・ちらつきなし)。
+       街の中なので明るい星だけ、地平線に近いほど街明かりに消える */
+    vec3 q = d * 260.0, ci = floor(q), f = fract(q) - 0.5; float r = nsH(ci);
+    if (r > 0.988 && h > 0.06) { vec3 o = vec3(nsH(ci + 7.1), nsH(ci + 3.7), nsH(ci + 1.3)) - 0.5; float px = length(fwidth(q));
+      float s = 1.0 - smoothstep(px * 0.55, px * 1.35, length(f - o * 0.6)); float b = (r - 0.988) / 0.012; b = b * b * smoothstep(0.06, 0.3, h);
+      c += vec3(0.78, 0.84, 1.0) * s * (0.05 + 0.5 * b); }
     gl_FragColor = vec4(c, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -1188,7 +1197,7 @@ function fzPaintStep(ms) {
   fzInfoCur = null;
   let up = null; for (const p of Q.dirty) { if (p.left <= 0) { up = p; break; } if (!up && t0 - (p.upT || 0) > 2500) up = p; }   /* 1フレームに1ページだけ送り直す */
   if (up) { Q.dirty.delete(up); up.upT = t0; if (up.tx) up.tx.forEach(t => { t.needsUpdate = true; }); }
-  if (!Q.jobs.length && !Q.dirty.size && !Q.doneT) { Q.doneT = window.__fzqDone = performance.now(); console.log('[L] facades streamed', Q.done, 'faces', Math.round(Q.doneT - Q.t0) + 'ms'); }
+  if (!Q.jobs.length && !Q.dirty.size && !Q.doneT) { if (NIGHT >= 1) spillBuild(); Q.doneT = window.__fzqDone = performance.now(); console.log('[L] facades streamed', Q.done, 'faces', Math.round(Q.doneT - Q.t0) + 'ms'); }
 }
 /* 後で描く面の仮の絵 (遠くから見た時の見た目): 地色・帯・四角と、窓の段を窓の幅の割合だけ濃くした横の帯。点や雨だれ・窓の枠は描かない */
 function fzFaceLite(g, f, sp) {
@@ -1237,7 +1246,8 @@ function fzPaint(specs, faces) {
   return pages;
 }
 function fzRand(seed) { let s = seed % 2147483647 || 1; return () => (s = s * 16807 % 2147483647) / 2147483647; }
-function fzCol(c, k = 1, a = 1) { let r, g, b; if (Array.isArray(c)) [r, g, b] = c; else { const h = c.replace('#', ''); r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); } return `rgba(${Math.min(255, r * k) | 0},${Math.min(255, g * k) | 0},${Math.min(255, b * k) | 0},${a})`; }
+const _fzP = new Map();   /* 色の文字 → [r,g,b] (同じ色を何万回も読み直していた) */
+function fzCol(c, k = 1, a = 1) { let r, g, b; if (Array.isArray(c)) [r, g, b] = c; else { let q = _fzP.get(c); if (!q) { const h = c.replace('#', ''); q = [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; _fzP.set(c, q); } r = q[0]; g = q[1]; b = q[2]; } return `rgba(${Math.min(255, r * k) | 0},${Math.min(255, g * k) | 0},${Math.min(255, b * k) | 0},${a})`; }
 /* 建物ごとの古さと地色の揺らぎ。写真で調べて色を決めた建物 (id が auto_ でないもの) は地色を変えず、古さ (汚れの強さ) だけを持つ。
    自動の外壁 (auto_) は、同じ色の箱が並ばないように、明るさ ±7%・暖かい/冷たい色味を少し揺らし、古い白い建物は少し黄ばませる */
 function fzAge(sp, si) {
@@ -1296,7 +1306,7 @@ function fzFace(g, gl, f, sp) {
   fill(fzCol(base), 0, L, Y0, H);
   // 素材のムラ
   /* 遠くの面 (px < 4) は点を 1/4 に (読み込みの時間の大半がこの点だった)。rnd() の並びは変えない (近くの面の絵が変わらないように) */
-  const nn = Math.min(4000, L * (H - Y0) * 3) | 0, lo = px < 4; for (let i = 0; i < nn; i++) { const kk = 0.9 + rnd() * 0.18, xx = rnd(), yy = rnd(); if (lo && (i & 3)) continue; g.fillStyle = fzCol(base, kk, 0.5); g.fillRect(ox + xx * L * px, oy + yy * (H - Y0) * px, 2, 2); }
+  const nn = Math.min(4000, L * (H - Y0) * 3) | 0, lo = px < 4, dq = lo || MOB, ds = MOB && !lo ? 4 : 2; for (let i = 0; i < nn; i++) { const kk = 0.9 + rnd() * 0.18, xx = rnd(), yy = rnd(); if (dq && (i & 3)) continue; g.fillStyle = fzCol(base, kk, 0.5); g.fillRect(ox + xx * L * px, oy + yy * (H - Y0) * px, ds, ds); }   /* スマホ: 近くの面も点を 1/4 にして 4 画素角に (同じ面積を塗るので色は同じ。スマホの外壁の絵は 1m が 1画素ほどで、点は 1画素より小さい) */
   const mat = sp.mat || 'concrete';
   const hline = (y, c, wpx = 1) => { g.fillStyle = c; g.fillRect(ox, oy + (H - y) * px, L * px, wpx); };
   if (mat === 'tile') for (let y = 0; y < H; y += 0.3) hline(y, fzCol(base, 0.94));
@@ -1354,7 +1364,7 @@ function fzFace(g, gl, f, sp) {
         if (a.tr) g.fillRect(r[0], r[1] + r[3] * a.tr, r[2], Math.max(1, px * 0.06));
         if (a.hmull) for (let y = 1; y <= a.hmull; y++) g.fillRect(r[0], r[1] + r[3] * y / (a.hmull + 1), r[2], Math.max(1, px * 0.06));
       /* 1階の店の明かり (夜の光の絵だけ、昼の絵と rnd() の並びは変えない): 一面の平らな板にせず、奥は少し暗く、天井の照明の帯・棚や商品の影・床の明るみを描く */
-      const shopLit = (x, y, w, h, col, kk) => { if (W3) { if (col !== '#000000') W3.lits.push([(x - r[0]) / r[2], (y - r[1]) / r[3], w / r[2], h / r[3], col, kk, 1]); return; } if (col === '#000000') return; let s = Math.abs(Math.sin(x * 0.731 + y * 1.37 + f.seed) * 43758.5453) % 1; const hr = () => (s = (s * 9301 + 0.49297) % 1);
+      const shopLit = (x, y, w, h, col, kk) => { if (W3) { if (col !== '#000000') W3.lits.push([(x - r[0]) / r[2], (y - r[1]) / r[3], w / r[2], h / r[3], col, kk, 1]); return; } if (col === '#000000') return; spillFace(f, (x - ox) / px, w / px, H - (y + h - oy) / px, col, kk); let s = Math.abs(Math.sin(x * 0.731 + y * 1.37 + f.seed) * 43758.5453) % 1; const hr = () => (s = (s * 9301 + 0.49297) % 1);
         gl.fillStyle = fzCol(col, kk * 0.6); gl.fillRect(x, y, w, h);
         gl.fillStyle = fzCol(col, 1.25); gl.fillRect(x, y + h * 0.05, w, Math.max(1, h * 0.06));
         const n = Math.max(1, Math.round(w / (px * 1.4))); gl.fillStyle = 'rgba(0,0,0,0.6)';
@@ -1990,6 +2000,27 @@ const _drCache = new Map(); let _drGrid = null;
 let _pkMs = null;
 /* 読み込みの間だけ、大きい形 (頂点 3000 超) に光線の早見表 (BVH) を作る。木の根元・止まっている車の高さを調べる光線が、前は大きい形の三角形を1つずつ調べて計8秒ほどかかっていた。読み込みの最後に捨てる (メモリ) */
 const _tmpBvh = [], _tmpTried = new WeakSet(); let _tmpOn = true;
+/* 光線の相手を箱で絞る (結果は同じ): list の物の世界の箱を最初に1回だけ作り、光線の線分 (origin〜origin+向き×far) の範囲に箱が掛かる物だけを、元の並び順で返す。
+   箱は作った時の matrixWorld から (光線の判定と同じ)。作った後に list の後ろへ足された物は絞らずに必ず含める。list が減った・線分が長すぎる時は list をそのまま返す。
+   使い方: rc.intersectObjects((rc._rn || (rc._rn = rayNear(colliders)))(rc), false)。街じゅうの建物に光線を当てる組み立て (屋上の物・店先の壁など) で計1秒ほどかかっていた */
+const _rnB = new THREE.Box3();
+function rayNear(list, C = 25) {
+  const n0 = list.length, B = new Float64Array(n0 * 6), all = [], g = new Map();
+  for (let i = 0; i < n0; i++) { const o = list[i], geo = o && o.geometry;
+    if (!o || !o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || !geo || !geo.attributes || !geo.attributes.position || (geo.morphAttributes && geo.morphAttributes.position)) { all.push(i); continue; }
+    if (!geo.boundingBox) geo.computeBoundingBox(); const b = _rnB.copy(geo.boundingBox).applyMatrix4(o.matrixWorld);
+    if (![b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].every(Number.isFinite)) { all.push(i); continue; }
+    B.set([b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z], i * 6);
+    const a0 = Math.floor(b.min.x / C), a1 = Math.floor(b.max.x / C), c0 = Math.floor(b.min.z / C), c1 = Math.floor(b.max.z / C);
+    if ((a1 - a0 + 1) * (c1 - c0 + 1) > 400) { all.push(i); continue; }
+    for (let a = a0; a <= a1; a++) for (let c = c0; c <= c1; c++) { const k = a * 65536 + c; let L = g.get(k); if (!L) g.set(k, L = []); L.push(i); } }
+  return rc => { if (list.length < n0) return list; const O = rc.ray.origin, D = rc.ray.direction, f = rc.far, e = 0.01;
+    const ex = D.x === 0 ? 0 : D.x * f, ey = D.y === 0 ? 0 : D.y * f, ez = D.z === 0 ? 0 : D.z * f; if (!Number.isFinite(ex) || !Number.isFinite(ez)) return list;
+    const x0 = Math.min(O.x, O.x + ex) - e, x1 = Math.max(O.x, O.x + ex) + e, z0 = Math.min(O.z, O.z + ez) - e, z1 = Math.max(O.z, O.z + ez) + e, y0 = Math.min(O.y, O.y + ey) - e, y1 = Math.max(O.y, O.y + ey) + e;
+    const a0 = Math.floor(x0 / C), a1 = Math.floor(x1 / C), c0 = Math.floor(z0 / C), c1 = Math.floor(z1 / C); if ((a1 - a0 + 1) * (c1 - c0 + 1) > 64) return list;
+    const S = new Set(all); for (let a = a0; a <= a1; a++) for (let c = c0; c <= c1; c++) { const L = g.get(a * 65536 + c); if (L) for (const i of L) { const j = i * 6; if (B[j + 3] >= x0 && B[j] <= x1 && B[j + 5] >= z0 && B[j + 2] <= z1 && B[j + 4] >= y0 && B[j + 1] <= y1) S.add(i); } }
+    const I = [...S].sort((p, q) => p - q), R = I.map(i => list[i]); for (let i = n0; i < list.length; i++) R.push(list[i]); return R; };
+}
 function tmpBvh(L) { if (!_tmpOn) return L; for (const o of L) { const g = o.geometry; if (!g || g.boundsTree || _tmpTried.has(g)) continue; _tmpTried.add(g); if (g.attributes && g.attributes.position && g.attributes.position.count > 3000) { try { g.computeBoundsTree(); _tmpBvh.push(g); } catch (e) {} } } return L; }
 function tmpBvhFree() { _tmpOn = false;
   /* 人の足元の高さ (pplSurfY) は BVH のある形を使う。小さい形 (25万三角形未満) はあちらでも作るので残し、大きい形は捨てて、あちらの一覧からも外す (前と同じ形だけを使う) */
@@ -3383,7 +3414,7 @@ function buildRoofStuff() {
     const n = Math.min(5, 1 + Math.floor(w * d / 350));
     for (let k = 0; k < n; k++) {
       const x = cx + (rnd() - 0.5) * w * 0.55, z = cz + (rnd() - 0.5) * d * 0.55;
-      o.set(x, top + 3, z); rc.set(o, down); rc.far = 12; const h = rc.intersectObjects(colliders, false)[0];
+      o.set(x, top + 3, z); rc.set(o, down); rc.far = 12; const h = rc.intersectObjects((rc._rn || (rc._rn = rayNear(colliders)))(rc), false)[0];
       if (!h || h.face.normal.y < 0.9) continue;   // 平らな屋根だけ
       const y = h.point.y, r = rnd(), rot = rnd() * Math.PI;
       if ((use === 411 || use === 412 || use === 413) && k === 0 && w * d > 150 && r < 0.6) tank.push([x, y, z, rot]);
@@ -3489,7 +3520,7 @@ function placeDealerCars() {
   const src = traffic.filter(c => !c.bus && !c.parked && c.obj && c.kind !== 'taxi' && !/truck/.test(c.kind || '')).slice(0, 6); if (!src.length) return;
   const cols = [0xf4f4f2, 0x111214, 0xa0a6ab, 0x8c1c1c, 0x1f3c78, 0xf4f4f2, 0x2e2f33];
   // 展示場は車道の西の敷地 (Google Earth 2022)。車道と建物にかからない所に、道の方へ斜めに向けて並べる
-  const rc = new THREE.Raycaster(), free = (x, z) => { if (onCarriageway(x, z, 1.2)) return false; rc.set(new THREE.Vector3(x, groundAt(x, z) + 40, z), new THREE.Vector3(0, -1, 0)); const h = rc.intersectObjects(colliders, false)[0]; return !h || h.point.y < groundAt(x, z) + 0.4; };
+  const rc = new THREE.Raycaster(), free = (x, z) => { if (onCarriageway(x, z, 1.2)) return false; rc.set(new THREE.Vector3(x, groundAt(x, z) + 40, z), new THREE.Vector3(0, -1, 0)); const h = rc.intersectObjects((rc._rn || (rc._rn = rayNear(colliders)))(rc), false)[0]; return !h || h.point.y < groundAt(x, z) + 0.4; };
   const spots = []; for (let z = 700; z <= 722 && spots.length < 7; z += 5.5) for (let x = -1887; x >= -1912 && spots.length < 7; x -= 3.2) if ([[0, 0], [1.4, 2.2], [-1.4, -2.2], [1.4, -2.2], [-1.4, 2.2]].every(([dx, dz]) => free(x + dx, z + dz))) spots.push([x, z, Math.PI / 2 + 0.5]);
   const roadEdge = z => { let x = -1880; while (!onCarriageway(x, z, 0) && x < -1860) x += 0.5; let k = 0; while (onCarriageway(x, z, 0) && k++ < 60) x -= 0.5; return x - 1.2; };
   spots.forEach(([x, z, r], i) => { const o = src[i % src.length].obj.clone(true); o.traverse(m => { if (m.isMesh && m.material && m.material.name === 'body') { m.material = m.material.clone(); m.material.color.setHex(cols[i % cols.length]); m.material.metalness = 0.6; m.material.roughness = 0.25; } if (m.name === 'beam') m.visible = false; });
@@ -3934,6 +3965,8 @@ function buildSignals() {
   const lampPos = [], lampUv = [], lampIdx = [], glowPos = [], glowUv = [];
   const tmpM = new THREE.Matrix4(), tmpV = new THREE.Vector3();
   /* 部品を世界座標で入れる: o は Object3D (位置・回転を持つ入れ物)、geo はその中の位置 */
+  /* 角の丸い箱は大きさが同じなら同じ形なので、大きさごとに1回だけ作る (put が写して使う。前は灯器ごとに作り直して約0.3秒) */
+  const RBG = new Map(), rbg = (...a) => { const k = a.join(','); let g = RBG.get(k); if (!g) RBG.set(k, g = new RoundedBoxGeometry(...a)); return g; };
   const put = (key, geo, o, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => { const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(1, 1, 1)); o.updateWorldMatrix(true, false); parts[key].push(geo.clone().applyMatrix4(m.premultiply(o.matrixWorld))); };
   /* 灯の面 (正方形、+z 向き)。返すのは頂点の番号 (色を書きかえる所) */
   const lamp = (o, x, y, z, s, cell) => { o.updateWorldMatrix(true, false); const v0 = lampPos.length / 3, h = s / 2, u0 = cell / SIG_ATLAS_N, u1 = (cell + 1) / SIG_ATLAS_N;
@@ -3949,23 +3982,23 @@ function buildSignals() {
   /* 車両用の灯器 (横型3灯)。o の +z が運転者の側。戻り値 { g, y, r, arr } = 灯の頂点の番号 */
   const vehHead = (o, st, arrow) => {
     const body = st.color === 'brown' ? 'brown' : 'gray', old = st.head === 'old', D = old ? 0.3 : 0.13, W = old ? 1.32 : 1.22, H = old ? 0.46 : 0.42, R = old ? 0.16 : 0.155;
-    put(body, new RoundedBoxGeometry(W, H, D, 2, old ? 0.05 : 0.035), o, 0, 0, -D / 2);
+    put(body, rbg(W, H, D, 2, old ? 0.05 : 0.035), o, 0, 0, -D / 2);
     put('black', boxG(W - 0.06, H - 0.06, 0.01), o, 0, 0, 0.002);                                           /* 前の黒い面 */
     const r = {}; [-0.4, 0, 0.4].forEach((x, i) => { r['gyr'[i]] = lamp(o, x, 0, 0.012, R * 2, old ? 1 : 0);
       if (st.head === 'hood') put(body, hoodG(R + 0.03, 0.13, 1.05), o, x, 0, 0.075); else if (old) put(body, hoodG(R + 0.03, 0.27, 1.3), o, x, 0, 0.14); });
     put(body, boxG(0.08, 0.26, 0.08), o, 0, H / 2 + 0.12, -D / 2);                                            /* 腕へのつり金具 */
-    if (arrow) { put(body, new RoundedBoxGeometry(0.42, 0.42, D, 2, 0.03), o, 0.4, -H / 2 - 0.23, -D / 2); put('black', boxG(0.36, 0.36, 0.01), o, 0.4, -H / 2 - 0.23, 0.002);
+    if (arrow) { put(body, rbg(0.42, 0.42, D, 2, 0.03), o, 0.4, -H / 2 - 0.23, -D / 2); put('black', boxG(0.36, 0.36, 0.01), o, 0.4, -H / 2 - 0.23, 0.002);
       r.arr = lamp(o, 0.4, -H / 2 - 0.23, 0.012, 0.32, 4); if (st.head !== 'flat') put(body, hoodG(0.19, old ? 0.22 : 0.12, 1.05), o, 0.4, -H / 2 - 0.23, old ? 0.11 : 0.06); }
     return r;
   };
   /* 歩行者用 (縦2灯)。o の +z が渡る人の側 */
   const pedHead = (o, st) => { const body = st.color === 'brown' ? 'brown' : 'gray', old = st.head === 'old', D = old ? 0.24 : 0.14;
-    put(body, new RoundedBoxGeometry(0.38, 0.8, D, 2, 0.03), o, 0, 0, -D / 2); put('black', boxG(0.33, 0.74, 0.01), o, 0, 0, 0.002);
+    put(body, rbg(0.38, 0.8, D, 2, 0.03), o, 0, 0, -D / 2); put('black', boxG(0.33, 0.74, 0.01), o, 0, 0, 0.002);
     const r = { r: lamp(o, 0, 0.19, 0.012, 0.3, 2), g: lamp(o, 0, -0.19, 0.012, 0.3, 3) };
     if (st.head !== 'flat') for (const y of [0.19, -0.19]) put(body, boxG(0.36, 0.02, old ? 0.2 : 0.1), o, 0, y + 0.17, old ? 0.1 : 0.05);
     return r; };
   /* 路面電車用 (黒い箱に丸い灯2つ: 左 ━ 止まれ・右 ｜ 進め) */
-  const tramHead = (o) => { put('black', new RoundedBoxGeometry(0.62, 0.34, 0.14, 2, 0.03), o, 0, 0, -0.07); return { stop: lamp(o, -0.15, 0, 0.012, 0.26, 6), go: lamp(o, 0.15, 0, 0.012, 0.26, 7) }; };
+  const tramHead = (o) => { put('black', rbg(0.62, 0.34, 0.14, 2, 0.03), o, 0, 0, -0.07); return { stop: lamp(o, -0.15, 0, 0.012, 0.26, 6), go: lamp(o, 0.15, 0, 0.012, 0.26, 7) }; };
   const rails = (G.rails || []);
   const railAlong = (cx, cz, dx, dz) => rails.some(f => { for (let i = 0; i < f.length - 2; i += 2) { const ax = f[i], az = f[i + 1], vx = f[i + 2] - ax, vz = f[i + 3] - az, L = Math.hypot(vx, vz); if (L < 0.5) continue;
     if (Math.abs((vx * dx + vz * dz) / L) < 0.9) continue; const t = Math.max(0, Math.min(1, ((cx - ax) * vx + (cz - az) * vz) / (L * L))); if (Math.hypot(ax + vx * t - cx, az + vz * t - cz) < 10) return true; } return false; });
@@ -4512,7 +4545,9 @@ function buildHotels() {
      掛からず堀に落ちていた (qa #29 県庁前)。実物の縁は石の柱と茶色の柵の欄干 (ストリートビュー 2025: 市役所前・西堀端) で、見た目は歩道の
      buildSidewalks の欄干がすでに描いているので、ここは描かない。道から 16m 以内の辺だけ */
   const rd = []; for (const [k, , , f] of G.roads || []) { if (!/^(trunk|primary|secondary|tertiary|unclassified|residential)/.test(k)) continue; for (let i = 0; i + 3 < f.length; i += 2) rd.push([f[i], f[i + 1], f[i + 2], f[i + 3]]); }
-  const nearRoad = (x, z) => { for (const [ax, az, bx, bz] of rd) { if (Math.min(ax, bx) - 16 > x || Math.max(ax, bx) + 16 < x || Math.min(az, bz) - 16 > z || Math.max(az, bz) + 16 < z) continue; const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2)); if (Math.hypot(x - ax - t * dx, z - az - t * dz) < 16) return true; } return false; };
+  /* 道の線分を 32m 格子に入れておき、点のある升の線分だけを調べる (答えは同じ。前は全部の線分を毎回調べて約0.5秒) */
+  const RG = new Map(), RC = 32; for (const s of rd) { const [ax, az, bx, bz] = s; for (let a = Math.floor((Math.min(ax, bx) - 16) / RC); a <= Math.floor((Math.max(ax, bx) + 16) / RC); a++) for (let c = Math.floor((Math.min(az, bz) - 16) / RC); c <= Math.floor((Math.max(az, bz) + 16) / RC); c++) { const k = a * 65536 + c; let L = RG.get(k); if (!L) RG.set(k, L = []); L.push(s); } }
+  const nearRoad = (x, z) => { for (const [ax, az, bx, bz] of RG.get(Math.floor(x / RC) * 65536 + Math.floor(z / RC)) || []) { if (Math.min(ax, bx) - 16 > x || Math.max(ax, bx) + 16 < x || Math.min(az, bz) - 16 > z || Math.max(az, bz) + 16 < z) continue; const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2)); if (Math.hypot(x - ax - t * dx, z - az - t * dz) < 16) return true; } return false; };
   const pp = [], pu = [];
   for (const { P, water } of moatInfo) for (let i = 0; i < P.length - 1; i++) { const [ax, az] = P[i], [bx, bz] = P[i + 1], L = Math.hypot(bx - ax, bz - az); if (L < 0.2) continue; const n = Math.max(1, Math.ceil(L / 4)), ux = (bx - ax) / L, uz = (bz - az) / L, nx = -uz * 0.22, nz = ux * 0.22;
     for (let k = 0; k < n; k++) { const x0 = ax + (bx - ax) * k / n, z0 = az + (bz - az) * k / n, x1 = ax + (bx - ax) * (k + 1) / n, z1 = az + (bz - az) * (k + 1) / n; if (!nearRoad((x0 + x1) / 2, (z0 + z1) / 2)) continue;
@@ -5294,7 +5329,7 @@ function goMenu() { if (typeof rankBeforeMenu === 'function') rankBeforeMenu(); 
   if (window.BUSOPS) BUSOPS.stop(); endOmake(); vehEnd(); document.body.classList.remove('flying'); document.body.classList.add('inmenu'); $('result').hidden = true; $('pause').hidden = true; $('menu').hidden = false; state = 'menu'; ghostCar.visible = false; ui.msg.hidden = true; $('annc').hidden = true; document.body.classList.remove('free'); camInit = false; }
 function startFree(keepPos, where) { resetFences(); vehBegin();
   document.body.classList.remove('inmenu');
-  $('menu').hidden = true; $('result').hidden = true; $('pause').hidden = true; ui.msg.hidden = true;
+  $('menu').hidden = true; $('result').hidden = true; $('pause').hidden = true; ui.msg.hidden = true; if ($('infoPanel')) $('infoPanel').hidden = true;   /* メニューのランキングなどの板を開いたまま Enter で始めても、走行中・ゴールの画面にかぶせない */
   if (!keepPos) { if (where === 'dogo') placeAtDogo(); else placeAt(0); }
   state = 'free'; ghostCar.visible = false; cpObjs.forEach(o => o.grp.visible = false); document.body.classList.add('free'); audio.start();
   ui.msg.textContent = 'FREE DRIVE'; ui.msg.hidden = false; setTimeout(() => { if (state === 'free') ui.msg.hidden = true; }, 1500);
@@ -5334,7 +5369,7 @@ function setCourse(i) {
 function startRace(course) { resetFences();
   setCourse(typeof course === 'number' ? course : 0); vehBegin();
   document.body.classList.remove('inmenu');
-  $('menu').hidden = true; $('result').hidden = true; $('pause').hidden = true; document.body.classList.remove('free');
+  $('menu').hidden = true; $('result').hidden = true; $('pause').hidden = true; document.body.classList.remove('free'); if ($('infoPanel')) $('infoPanel').hidden = true;   /* メニューのランキングなどの板を開いたまま Enter で始めても、走行中・ゴールの画面にかぶせない */
   nextCp = 1; lastCp = 0; raceT = 0; record = []; for (const o of cpObjs) o.pf = null; placeAt(0); state = 'count'; countT = 3.2;
   cpObjs.forEach(o => { o.started = false; });   /* どのゲートを出すかは gateUpdate (次はくっきり・その次はうっすら) */
   bestRec = null; if (rankGhost()) bestRec = rankGhost().rec; else { try { bestRec = JSON.parse(localStorage.getItem('mcr_ghost' + ck()) || 'null'); } catch (e) { bestRec = null; } }
@@ -6897,10 +6932,10 @@ function buildStreetLamps() {
   poles.castShadow = true; scene.add(poles, arms, lampHeads, lampPools);
   lampPools.frustumCulled = false;
   // 灯具まわりのにじみ (夜にぼやっと光る)
-  const halo = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.15, 'rgba(255,255,255,0.7)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.15)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+  const halo = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.07, 'rgba(255,255,255,0.75)'); gr.addColorStop(0.2, 'rgba(255,255,255,0.26)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.06)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();   /* 芯は小さく明るく、まわりはすぐ薄れる (平らな灰色の玉に見えないように) */
   const hp = [], hc = []; pts.forEach(([x, z, a], li) => { const hx = x + Math.sin(a) * 1.4, hz = z + Math.cos(a) * 1.4; hp.push(hx, groundAt(x, z) + swLift(x, z) + 7.15, hz); hc.push(...lampCol[li]); });
   const hg = new THREE.BufferGeometry(); hg.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3)); hg.setAttribute('color', new THREE.Float32BufferAttribute(hc, 3));
-  lampHalos = new THREE.Points(hg, new THREE.PointsMaterial({ map: halo, size: 7, vertexColors: true, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 })); lampHalos.frustumCulled = false; scene.add(lampHalos);
+  lampHalos = new THREE.Points(hg, new THREE.PointsMaterial({ map: halo, size: 5.5, vertexColors: true, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 })); lampHalos.frustumCulled = false; scene.add(lampHalos);
 }
 // ---------------- 市駅西の電車通り沿いの細いビルの並び (ストリートビュー 2025: 南から北へ9軒、屋上の大きな看板は色と形だけ) ----------------
 function buildEkimaeRow() {
@@ -8530,7 +8565,7 @@ function buildStreetFurniture() {
   // 1階の店先: 幹線沿いの建物の壁に、色のひさし (高さ 3m・奥行き 0.9m) と袖看板 (色と形だけ、文字なし)。壁は歩道の外側へ光線を飛ばして探す
   { const rc = new THREE.Raycaster(); rc.firstHitOnly = true; rc.far = 9; const aw = [], pj = [];
     const AWC = [0xb8322a, 0x2f5f8a, 0x3f7a4e, 0xc9a24a, 0x6e4a32, 0xe8e4da, 0x8a2f4a, 0x2a2c30];
-    const wallHit = (x, gy, z, nx, nz) => { rc.set(new THREE.Vector3(x, gy + 2.0, z), new THREE.Vector3(nx, 0, nz)); return rc.intersectObjects(colliders, false).find(q => { const g = q.object.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); return g.boundingSphere.radius * Math.max(q.object.scale.x, q.object.scale.z) > 12 && q.face && Math.abs(q.face.normal.y) < 0.3 && Math.abs(q.face.normal.x * nx + q.face.normal.z * nz) > 0.7; }); };
+    const wallHit = (x, gy, z, nx, nz) => { rc.set(new THREE.Vector3(x, gy + 2.0, z), new THREE.Vector3(nx, 0, nz)); return rc.intersectObjects((rc._rn || (rc._rn = rayNear(colliders)))(rc), false).find(q => { const g = q.object.geometry; if (!g.boundingSphere) g.computeBoundingSphere(); return g.boundingSphere.radius * Math.max(q.object.scale.x, q.object.scale.z) > 12 && q.face && Math.abs(q.face.normal.y) < 0.3 && Math.abs(q.face.normal.x * nx + q.face.normal.z * nz) > 0.7; }); };
     /* ひさしの幅いっぱい (壁に沿った向きで両端) と高さ 2.2〜3.4m で、真ん中と同じ深さに壁があること (建物の角を越えて宙に浮く・奥の壁から離れるのを防ぐ)。写真で置いた看板 (SHOP_SIGNS) の近くには重ねない */
     const awRc = new THREE.Raycaster(); awRc.firstHitOnly = true;
     const awFlush = (wx, wz, gy, nx, nz, wd) => { const tx = -nz, tz = nx; for (const u of [-wd / 2 - 0.1, 0, wd / 2 + 0.1]) for (const y of [2.2, 3.4]) { awRc.set(new THREE.Vector3(wx + tx * u - nx * 1.5, gy + y, wz + tz * u - nz * 1.5), new THREE.Vector3(nx, 0, nz)); awRc.far = 2.0; const q = awRc.intersectObjects(colliders, false)[0]; if (!q || Math.abs(q.distance - 1.55) > 0.3) return false; } return true; };
@@ -8674,11 +8709,11 @@ function hedgeMesh(list) {
 function buildSidewalks() {
   const inBox = swInArea;
   /* 歩道を切る所: ほかの車道 (細い道・私道も) と線路。向きも持って、同じ道の続き (平行で横にずれていない) は除く */
-  const cg = new Map(); const addc = (x, z, r, id, dx, dz) => { const k = Math.floor(x / 10) + ',' + Math.floor(z / 10); if (!cg.has(k)) cg.set(k, []); cg.get(k).push([x, z, r, id, dx, dz]); };
+  const cg = new Map(); const addc = (x, z, r, id, dx, dz) => { const k = (Math.floor(x / 10) + 32768) * 65536 + Math.floor(z / 10) + 32768;   /* 升の鍵は数 (前は文字列で、1点ごとに 49升ぶん文字列を作って約0.5秒) */ if (!cg.has(k)) cg.set(k, []); cg.get(k).push([x, z, r, id, dx, dz]); };
   const addLine = (flat, r, id) => { for (let i = 0; i + 3 < flat.length; i += 2) { const ax = flat[i], az = flat[i + 1], bx = flat[i + 2], bz = flat[i + 3], L = Math.hypot(bx - ax, bz - az) || 1, n = Math.max(1, Math.ceil(L / 2)); for (let j = 0; j <= n; j++) addc(ax + (bx - ax) * j / n, az + (bz - az) * j / n, r, id, (bx - ax) / L, (bz - az) / L); } };
   G.roads.forEach(([k, w, cov, flat], id) => { const r = roadHW(k, flat); if (r && cov !== 'arcade') addLine(flat, r, id); });
   for (const flat of G.rails) addLine(flat, 1.9, -1);
-  const hit = (x, z, cx, cz, tx, tz, m) => { const gx = Math.floor(x / 10), gz = Math.floor(z / 10); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const [px, pz, r, id, dx, dz] of cg.get((gx + a) + ',' + (gz + b)) || []) {
+  const hit = (x, z, cx, cz, tx, tz, m) => { const gx = Math.floor(x / 10), gz = Math.floor(z / 10); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const [px, pz, r, id, dx, dz] of cg.get((gx + a + 32768) * 65536 + gz + b + 32768) || []) {
     if ((px - x) ** 2 + (pz - z) ** 2 >= (r + m) ** 2) continue;
     if (id >= 0 && Math.abs(dx * tx + dz * tz) > 0.9 && Math.abs((px - cx) * tz - (pz - cz) * tx) < 1.5) continue;   /* 自分の道 (OSM で何本かに切れている続き) */
     if (id < 0 && Math.abs(dx * tx + dz * tz) > 0.9) continue;   /* 平行な線路は歩道の内側の端をずらして避けている */
@@ -8709,7 +8744,7 @@ function buildSidewalks() {
     if (major) for (const side of [-1, 1]) { let run = [], lw = 0;
       const flush = () => { if (run.length > 3) medians.push({ pts: run, w: NARROW_HW.has(flat) ? Math.max(1, lw - 2 * hw0 + 1.2) : lw + 1 }); run = []; };   /* 幅を細くした道 (narrowRoads) は車道の縁と縁の間だけ (坂で車道より上に出て車線の白線を隠していた) */
       for (const p of S) { const nx = -p.uz * side, nz = p.ux * side; let best = 0;
-        if (inBox(p.x, p.z)) { const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) for (const [px, pz, r, id2, dx, dz] of cg.get((gx + a) + ',' + (gz + b)) || []) { if (id2 <= id || r < 3.55 || Math.abs(dx * p.ux + dz * p.uz) < 0.9 || Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 3) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > hw0 + 1 && l < 26 && (!best || l < best)) best = l; } }
+        if (inBox(p.x, p.z)) { const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) for (const [px, pz, r, id2, dx, dz] of cg.get((gx + a + 32768) * 65536 + gz + b + 32768) || []) { if (id2 <= id || r < 3.55 || Math.abs(dx * p.ux + dz * p.uz) < 0.9 || Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 3) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > hw0 + 1 && l < 26 && (!best || l < best)) best = l; } }
         if (!best || (run.length && Math.abs(best - lw) > 1)) flush();
         if (best) { if (!run.length) lw = best; run.push([p.x + nx * lw / 2, p.z + nz * lw / 2]); } }
       flush(); }
@@ -8718,7 +8753,7 @@ function buildSidewalks() {
         /* 急な曲がり角 (前後 2m で 20° 以上向きが変わる所) では切る: 内側で板が折り重なって裂けて見えた (県庁前の北西の角、qa 2周目 #2) */
         { const a = S[Math.max(0, qi - 2)], b = S[Math.min(S.length - 1, qi + 2)]; if (a.tx * b.tx + a.tz * b.tz < 0.94) return 0; }
         /* 道と平行な路面電車の線路がこちら側にあれば、線路の両側 6.5m は車道 (buildRoads の併用軌道のアスファルト) なので、歩道はその外から */
-        { const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (const [px, pz, r, id, dx, dz] of cg.get((gx + a) + ',' + (gz + b)) || []) { if (id >= 0 || Math.abs(dx * p.ux + dz * p.uz) < 0.9) continue; if (Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 6) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > -2 && l < hw0 + 6) hw = Math.max(hw, l + 6.5); } }
+        { const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (const [px, pz, r, id, dx, dz] of cg.get((gx + a + 32768) * 65536 + gz + b + 32768) || []) { if (id >= 0 || Math.abs(dx * p.ux + dz * p.uz) < 0.9) continue; if (Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 6) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > -2 && l < hw0 + 6) hw = Math.max(hw, l + 6.5); } }
         /* 上下線が別の道 (南堀端の西行き) は OSM の幅 15m だとお堀に重なる: 一方通行の車線 (中心から 1.7m) を残して縁石をお堀の手前まで寄せる */
         for (let o = 2; o < hw + 2; o += 0.5) if (inMoat(p.x + nx * o, p.z + nz * o)) { hw = Math.max(3.6, o - 3.4); break; }
         let moat = false; for (let o = hw + 0.5; o <= hw + 16; o += 0.5) if (inMoat(p.x + nx * o, p.z + nz * o)) { W = o - hw - 0.4; moat = true; break; }   /* お堀側は歩道をお堀の縁まで広げる (車道の中心線からお堀まで 20m 近くある) */
@@ -8757,7 +8792,7 @@ function buildSidewalks() {
       /* 高い歩道が切れている所 (交差点の角・横断歩道の前後): 縁石を低く (車道から 5cm) して続け、角の舗装も車道の高さに上げる。前は車道より 12cm 低い平らな帯で、車道と歩道の境目が見えなかった (ストリートビュー: 横断歩道の所は縁石を切り下げて続いている)。ほかの道・線路・お堀の上には張らない */
       { let prev = null;
         for (let q = 0; q < S.length; q++) { const p = S[q]; let cur = null;
-          if (!good[q] && inBox(p.x, p.z)) { const nx = -p.uz * side, nz = p.ux * side, hw = (() => { let h = hw0; const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (const [px, pz, , rid, dx, dz] of cg.get((gx + a) + ',' + (gz + b)) || []) { if (rid >= 0 || Math.abs(dx * p.ux + dz * p.uz) < 0.9 || Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 6) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > -2 && l < hw0 + 6) h = Math.max(h, l + 6.5); } return h; })(), P2 = o => [p.x + nx * o, p.z + nz * o];   /* こちら側に平行な路面電車の線路があれば、線路の両側 6.5m は車道 (上の高い歩道と同じ)。前は線路の上に低い歩道・点字ブロックを張り、西堀端〜本町3丁目で道の真ん中に歩道ができていた */
+          if (!good[q] && inBox(p.x, p.z)) { const nx = -p.uz * side, nz = p.ux * side, hw = (() => { let h = hw0; const gx = Math.floor(p.x / 10), gz = Math.floor(p.z / 10); for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (const [px, pz, , rid, dx, dz] of cg.get((gx + a + 32768) * 65536 + gz + b + 32768) || []) { if (rid >= 0 || Math.abs(dx * p.ux + dz * p.uz) < 0.9 || Math.abs((px - p.x) * p.ux + (pz - p.z) * p.uz) > 6) continue; const l = (px - p.x) * nx + (pz - p.z) * nz; if (l > -2 && l < hw0 + 6) h = Math.max(h, l + 6.5); } return h; })(), P2 = o => [p.x + nx * o, p.z + nz * o];   /* こちら側に平行な路面電車の線路があれば、線路の両側 6.5m は車道 (上の高い歩道と同じ)。前は線路の上に低い歩道・点字ブロックを張り、西堀端〜本町3丁目で道の真ん中に歩道ができていた */
             const free = o => { const [x, z] = P2(o); return !onCarriageway(x, z, 0) && !inMoat(x, z) && !hit(x, z, p.x, p.z, p.ux, p.uz, 0); };
             if (free(hw + 0.4)) { let w = 0.4; for (let o = 1; o <= Math.min(W0, 3); o += 0.5) { if (!free(hw + o)) break; w = o; }
               const top = p.yR + 0.05, P3 = (o, y) => { const [x, z] = P2(o); return [x, y, z]; };
@@ -8861,8 +8896,36 @@ function buildBusLights() {
   /* 前照灯の光: 前の路面を遠くまで照らす。広い角度だとバンパーのすぐ前の路面が真っ白に飛んでいたので、角度を狭く (下の縁が約4m 先)、縁を柔らかく、近くほど強くなりすぎないようにする */
   busLights = new THREE.SpotLight(0xfff1d8, 0, 80, 0.3, 0.85, 1.0); busLights.position.set(0, 0.95, fz); busLights.target.position.set(0, 0, fz + 28); car.add(busLights, busLights.target);
 }
+/* 店のガラスから歩道へこぼれる明かり (夜だけ): 1階の点いている店のガラスの前の歩道に、ガラスの幅で壁ぎわが明るく外へ 3m で消える足し算の板。灯の色のまま。
+   集める所: 立体の窓 (facade3d.js の fzWinMesh に渡る記録のうち店) と、絵の外壁の 1階の店の明かり (fzFace の shopLit)。記録は [x, 下端の高さ, z, rx, rz, 幅, r, g, b]。
+   全部で InstancedMesh 1つ (描く数 +1)。スマホは作らない (重さ) */
+const SPILL = { recs: [], keys: new Set(), mesh: null, n: 0, c: null };
+function spillAdd(x, yb, z, rx, rz, w, r, g, b) { if ((typeof MOB !== 'undefined' && MOB) || w < 0.8) return; const key = Math.round(x * 2) + ':' + Math.round(z * 2); if (SPILL.keys.has(key)) return; SPILL.keys.add(key); SPILL.recs.push([x, yb, z, rx, rz, w, r, g, b]); }
+if (typeof fzWinMesh === 'function') { const f0 = fzWinMesh; fzWinMesh = function (list) { for (const r of list) if (Math.floor(r[16] + 0.01) % 4 === 2 && r[24] > 0 && r[6] > 1.2) spillAdd(r[0], r[1] - r[6] / 2, r[2], r[3], r[4], r[5], r[21], r[22], r[23]); return f0(list); }; }
+function spillFace(f, u0, w, yb, col, kk) { if (yb > 1.5) return; const uc = u0 + w / 2, x = f.o[0] + f.r[0] * uc, z = f.o[1] + f.r[1] * uc, c = (SPILL.c || (SPILL.c = new THREE.Color())).set(col), k = Math.min(1.2, kk * 1.3);
+  spillAdd(x, (f.by ?? groundAt(x, z)) + yb, z, f.r[0], f.r[1], w, c.r * k, c.g * k, c.b * k); }
+function spillBuild() {
+  const R = SPILL.recs.filter(r => r[1] - groundAt(r[0], r[2]) < 2.5 && r[5] >= 1.5 && swFind(r[0] - r[4] * 1.5, r[2] + r[3] * 1.5));   /* 歩道に面したガラスだけ (住宅の 1階の窓・裏通りは入れない) */ if (R.length === SPILL.n) return; SPILL.n = R.length;
+  if (SPILL.mesh) { scene.remove(SPILL.mesh); SPILL.mesh.dispose(); SPILL.mesh = null; }
+  if (!R.length) return;
+  if (!SPILL.mat) { const c = document.createElement('canvas'); c.width = 64; c.height = 64; const g = c.getContext('2d');
+    const v = g.createLinearGradient(0, 0, 0, 64); v.addColorStop(0, 'rgba(255,255,255,0.9)'); v.addColorStop(0.3, 'rgba(255,255,255,0.42)'); v.addColorStop(0.7, 'rgba(255,255,255,0.1)'); v.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = v; g.fillRect(0, 0, 64, 64);
+    g.globalCompositeOperation = 'destination-in'; const h = g.createLinearGradient(0, 0, 64, 0); h.addColorStop(0, 'rgba(0,0,0,0)'); h.addColorStop(0.18, 'rgba(0,0,0,1)'); h.addColorStop(0.82, 'rgba(0,0,0,1)'); h.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = h; g.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    SPILL.mat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -10 }); }
+  const g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2); const im = new THREE.InstancedMesh(g, SPILL.mat, R.length), M = new THREE.Matrix4(), X = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(), P = new THREE.Vector3(), C = new THREE.Color(), D = 3.0;
+  R.forEach((r, i) => { const [x, , z, rx, rz, W] = r, nx = -rz, nz = rx, px = x + nx * (D / 2 + 0.05), pz = z + nz * (D / 2 + 0.05);
+    X.set(rx * (W + 0.6), 0, rz * (W + 0.6)); Z.set(nx * D, 0, nz * D); P.set(px, groundAt(px, pz) + swLift(px, pz) + 0.035, pz); M.makeBasis(X, Y, Z); M.setPosition(P); im.setMatrixAt(i, M);
+    im.setColorAt(i, C.setRGB(r[6], r[7], r[8]).multiplyScalar(0.55)); });
+  im.renderOrder = 3; im.computeBoundingSphere(); im.name = 'shopSpill'; im.visible = NIGHT >= 1; SPILL.mesh = im; scene.add(im);
+  /* 雨の夜の濡れた路面の映り込み (weather.js の WXL.signs) にも店の明かりを入れる。8m 升目に1つ (映り込みの光の数の上限を店だけで埋めないように) */
+  try { if (typeof WXL !== 'undefined') { const seen = SPILL.wxs || (SPILL.wxs = new Set());
+    for (const r of R) { const k = Math.round(r[0] / 8) + ':' + Math.round(r[2] / 8); if (seen.has(k)) continue; seen.add(k); const mx = Math.max(r[6], r[7], r[8], 0.05);
+      WXL.signs.push([r[0] - r[4] * 0.4, groundAt(r[0], r[2]) + 1.4, r[2] + r[3] * 0.4, r[6] / mx, r[7] / mx, r[8] / mx]); } } } catch (e) {}
+}
 function applyNight() {
   const n = NIGHT;
+  if (n >= 1 && SPILL.recs.length) spillBuild(); if (SPILL.mesh) { SPILL.mesh.visible = n >= 1; SPILL.mat.opacity = n >= 1 ? 0.5 : 0; }
   for (const m of cityMats) m.emissiveIntensity = n >= 1 ? 0.35 : n * 0.15;
   for (const m of fzMats) m.emissiveIntensity = n >= 1 ? 1.15 : n * 0.5;
   for (const l of kururinLights) l.visible = n >= 0.5;
@@ -8884,7 +8947,7 @@ function applyNight() {
   if (car?.userData.tail) car.userData.tail.color.set(n > 0.2 ? 0xff2a1a : 0x661010);
   CAR_NIGHT = n;   /* 車のライト (updateCarLights) が使う */
   for (const c of traffic) c.lampMats?.forEach(m => m.emissiveIntensity = n > 0.2 ? 2.2 : 0);
-  if (carBeamMat) carBeamMat.opacity = n >= 1 ? 0.55 : n > 0.2 ? n * 0.3 : 0;
+  if (carBeamMat) carBeamMat.opacity = n >= 1 ? 0.36 : n > 0.2 ? n * 0.22 : 0;
   dogoNight(n);
   if (bloom) { bloom.strength = n >= 1 ? 0.55 : 0.22 + n * 0.3; bloom.threshold = n >= 1 ? 0.75 : 0.92; bloom.radius = 0.45; }
 }
@@ -9095,7 +9158,8 @@ function setupComposer() {
   try {
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     rt.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType);   /* AO が深さを読む */
-    if (RZ) { const r2 = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }); r2.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType); composerLo = new EffectComposer(renderer, r2); composerLo.addPass(new RenderPass(scene, camera)); composerLo.addPass(new OutputPass()); }   /* 画質「低」も浮動小数の深さに描く (画面に直接だと深さが 24bit の整数で、逆向きの深さでも遠くがちらつく) */
+    if (RZ) { const r2 = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: MOB ? 0 : 4 });   /* スマホはもとからアンチエイリアスなし (canvas の antialias: !MOB) なので重ねて描かない */ r2.depthTexture = new THREE.DepthTexture(1, 1, THREE.FloatType); composerLo = new EffectComposer(renderer, r2); composerLo.addPass(new RenderPass(scene, camera)); composerLo.addPass(new OutputPass()); }   /* 画質「低」も浮動小数の深さに描く (画面に直接だと深さが 24bit の整数で、逆向きの深さでも遠くがちらつく) */
+    if (MOB) return;   /* スマホは画質「低」だけ (後処理を使わない) なので、高画質の描画先 (4倍の重ね描き・bloom・AO) を作らない (GPU のメモリ 数十MB) */
     composer = new EffectComposer(renderer, rt);
     composer.addPass(new RenderPass(scene, camera));
     try { CAMFX.depth = new CamfxDepthPass(); CAMFX.depth.ok = true; CAMFX.depth.enabled = false; composer.addPass(CAMFX.depth); } catch (e) { console.warn('camfx depth', e); CAMFX.depth = null; }
@@ -10260,8 +10324,10 @@ function carBeam() {
   if (!carBeamMat) {
     const c = document.createElement('canvas'); c.width = 128; c.height = 256; const g = c.getContext('2d');
     /* 板は回転で canvas の上端が車の側になるので、上 (車の前) を明るく細く、下 (遠く) へ広がって消える形に描く (逆だと遠い端が明るく四角く切れる) */
-    const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, 'rgba(255,245,220,0.95)'); gr.addColorStop(0.35, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,235,200,0)'); g.fillStyle = gr;
-    g.beginPath(); g.moveTo(40, 0); g.lineTo(88, 0); g.lineTo(128, 256); g.lineTo(0, 256); g.closePath(); g.filter = 'blur(6px)'; g.fill();
+    /* 前照灯が路面に落とす明るみ: 車のすぐ前は暗く (バンパーの陰)、5〜9m 先がいちばん明るい楕円、左右の灯の2つの芯が少し見え、縁はやわらかく消える (板の四角や平らな灰色の帯に見えないように) */
+    const pool = (x, y, rx, ry, a) => { g.save(); g.translate(x, y); g.scale(1, ry / rx); const gr = g.createRadialGradient(0, 0, 0, 0, 0, rx); gr.addColorStop(0, `rgba(255,238,206,${a})`); gr.addColorStop(0.45, `rgba(255,236,204,${a * 0.42})`); gr.addColorStop(1, 'rgba(255,232,200,0)'); g.fillStyle = gr; g.fillRect(-rx, -rx, rx * 2, rx * 2); g.restore(); };
+    pool(64, 118, 60, 118, 0.62); pool(44, 70, 26, 52, 0.3); pool(84, 70, 26, 52, 0.3);
+    g.globalCompositeOperation = 'destination-in'; const fd = g.createLinearGradient(0, 0, 0, 40); fd.addColorStop(0, 'rgba(0,0,0,0.15)'); fd.addColorStop(1, 'rgba(0,0,0,1)'); g.fillStyle = fd; g.fillRect(0, 0, 128, 256); g.globalCompositeOperation = 'source-over';
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
     carBeamMat = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 });
     carBeamGeo = new THREE.PlaneGeometry(5, 16); carBeamGeo.rotateX(-Math.PI / 2); carBeamGeo.translate(0, 0.08, 10.2);
@@ -10783,7 +10849,8 @@ function lampMaskTex(map, cls, col, rects) {   /* col: 材質の色 (テクス�
     const d = g.getImageData(0, 0, w, h), p = d.data, f = LAMP_PIX[cls] || LAMP_PIX[cls.replace(/W$/, '')], cr = col ? col.r : 1, cg = col ? col.g : 1, cb = col ? col.b : 1; let n = 0;
     const inR = rects ? (i => { const x = (i / 4) % w, y = Math.floor(i / 4 / w), u = x / w * rects.W, v = y / h * rects.H; return rects.list.some(([x0, y0, x1, y1]) => u >= x0 && u <= x1 && v >= y0 && v <= y1); }) : null;
     for (let i = 0; i < p.length; i += 4) { const ok = inR ? inR(i) && (!rects.pix || LAMP_PIX[rects.pix](p[i] / 255 * cr, p[i + 1] / 255 * cg, p[i + 2] / 255 * cb)) : f(p[i] / 255 * cr, p[i + 1] / 255 * cg, p[i + 2] / 255 * cb); p[i + 3] = ok ? 255 : 0; if (ok) { n++; const mx = Math.max(p[i], p[i + 1], p[i + 2]) / 255, k = cls === 'red' || cls === 'redL' ? 0.3 + 0.7 * mx : 0.55 + 0.45 * mx; if (cls === 'red' || cls === 'redL') { p[i] = 255 * k; p[i + 1] = 22 * k; p[i + 2] = 16 * k; } else if (cls === 'amber' || /A$/.test(cls)) { p[i] = 255 * k; p[i + 1] = 112 * k; p[i + 2] = 10 * k; } else if (/W$/.test(cls)) { p[i] = p[i + 1] = p[i + 2] = 255 * (0.8 + 0.2 * k); } else for (let q = 0; q < 3; q++) p[i + q] += (255 - p[i + q]) * 0.5; } }   /* 光る画素はその色ではっきり光る (テクスチャの暗い赤のままだと夜も点いて見えなかった・透明なレンズは白っぽかった)。明暗の模様は少し残す */
-    if (n > 4) { g.putImageData(d, 0, 0); t = map.clone(); t.source = new THREE.Source(c); t.needsUpdate = true; const al = new Uint8Array(w * h); for (let i = 0; i < al.length; i++) al[i] = p[i * 4 + 3]; t.userData.mk = { w, h, a: al }; } } catch (e) { t = null; }
+    if (n > 4) { g.putImageData(d, 0, 0); const ud = map.userData; map.userData = {}; try { t = map.clone(); } finally { map.userData = ud; } t.userData = {}; for (const k in ud) { const v = ud[k]; if (v === undefined || typeof v === 'function') continue; t.userData[k] = v && v.isTexture ? {} : JSON.parse(JSON.stringify(v)); }   /* clone は userData を JSON で写すので、元が絵 (バスの orig) だと画像を文字にして重い。絵は空の箱で代わり (見るのは有無だけ) */
+    t.source = new THREE.Source(c); t.needsUpdate = true; const al = new Uint8Array(w * h); for (let i = 0; i < al.length; i++) al[i] = p[i * 4 + 3]; t.userData.mk = { w, h, a: al }; } } catch (e) { t = null; }
   _lampMask.set(key, t); return t;
 }
 function lampTexMesh(o, tris, cls, rects, lift = 0.005) {   /* tris: [{P:[9], UV:[6], N:[3], map, col}] → ランプの色の画素だけ光る形 (材質の配列) */
@@ -12538,6 +12605,9 @@ function buildGaisenBus(proto) {
   const c = { obj: b, lampMats: [], x: 0, z: 0, h: 0, rx: 0, rz: 0, rh: 0, hl: BUS_L / 2, bus: true, gaisen: true };
   GAISEN.path = buildGaisenPath(); if (GAISEN.path) { c.s = GAISEN.path.total * 0.35; c.v = 0; c.h = 0; updateGaisenDrive(c, 0); } else { const rp = route[Math.floor(route.length * 0.45)]; gaisenSpawn(c, rp[0], rp[1], 20, 200); } traffic.push(c); GAISEN.c = c;
   const box = new THREE.Mesh(new THREE.BoxGeometry(BUS_W, 2.6, BUS_L), new THREE.MeshBasicMaterial({ visible: false })); c.hitBox = box;
+  /* 選挙カーの元のハイエースは 12-05 に一般車の模型から外した (5779ad5・d8a8cab)。その後はここ (バス型) に来るが、GAISEN.cars を作らず
+     改造トラックも読まなかったので、メニューで最強号を選ぶと「読み込み中」のまま止まっていた。バス型でも改造トラックと人を読む */
+  GAISEN.cars = { senkyo: c }; GAISEN.kind = 'senkyo'; GAISEN.swap = gzSwap; gzLoadExtras();
 }
 // 声: 読み込み (mp3 を埋め込み) → スピーカーらしい帯域 + ディレイのエコー + 残響
 function gaisenAudioInit() {
@@ -13780,7 +13850,7 @@ function buildLifeProps() {
   for (let i = 0; i + 3 < R.length; i += 2) {
     const ax = R[i], az = R[i + 1], L = Math.hypot(R[i + 2] - ax, R[i + 3] - az); if (L < 0.3) continue; const tx = (R[i + 2] - ax) / L, tz = (R[i + 3] - az) / L;
     for (let s = (5 - acc % 5) % 5; s < L; s += 5) { const px = ax + tx * s, pz = az + tz * s, gy0 = groundAt(px, pz);
-      for (const side of [-1, 1]) { const dx = -tz * side, dz = tx * side; O.set(px, gy0 + 1.1, pz); D.set(dx, 0, dz); rc.set(O, D); rc.far = 28; const h = rc.intersectObjects(colliders, false)[0]; if (!h || h.distance < 4) continue;
+      for (const side of [-1, 1]) { const dx = -tz * side, dz = tx * side; O.set(px, gy0 + 1.1, pz); D.set(dx, 0, dz); rc.set(O, D); rc.far = 28; const h = rc.intersectObjects((rc._rn || (rc._rn = rayNear(colliders)))(rc), false)[0]; if (!h || h.distance < 4) continue;
         nW.copy(h.face.normal).transformDirection(h.object.matrixWorld); if (Math.abs(nW.y) > 0.3) continue; const nl = Math.hypot(nW.x, nW.z), nx = nW.x / nl, nz = nW.z / nl; if (nx * dx + nz * dz > -0.6) continue;
         const wx = h.point.x, wz = h.point.z, ux = nz, uz = -nx, ry = Math.atan2(nx, nz); if (!walkOK(wx + nx * 1.2, wz + nz * 1.2) || !take(wx, wz, 4)) continue; nWall++;
         const r = hs(wx, wz, 1), r2 = hs(wx, wz, 2), dens = typeof pplDens === 'function' ? pplDens(wx, wz) : 0.2, busyK = 0.6 + Math.min(1, dens * 1.6);   /* 人の多い所ほど多い */
@@ -29063,7 +29133,7 @@ function polVisual(c, dt) {
   const em = 0.4 + 2.05 * NIGHT;   /* 昼は強く光らせると白っぽい橙に飛ぶので弱め */ if (c.lens[0]) c.lens[0].emissiveIntensity = 0.15 + em * k1; if (c.lens[1]) c.lens[1].emissiveIntensity = 0.15 + em * k2;
   const kk = Math.max(k1, k2); c.flash = kk;
   if (c.glow) c.glow.material.opacity = on * (0.35 + 0.65 * kk) * (0.12 + 0.88 * NIGHT);   /* 昼はにじみを控えめ (赤が橙に飛ばない) */
-  if (c.pool) c.pool.material.opacity = on * kk * (0.04 + 0.61 * NIGHT);
+  if (c.pool) c.pool.material.opacity = on * kk * (0.04 + 0.4 * NIGHT);   /* 夜は PointLight も路面を照らすので、足元の板は控えめに (輸送車のまわりが真っ赤な塊になっていた、night セッション) */
 }
 
 /* ---------- 音: サイレン ---------- */
@@ -29154,7 +29224,7 @@ function policeUpdate(dt) {
 function polLights() {
   const cp = camera.position; const list = POL.cars.filter(c => c.siren && !c.quiet).map(c => ({ c, d: Math.hypot(c.x - cp.x, c.z - cp.z) })).filter(e => e.d < 160).sort((a, b) => a.d - b.d);
   POL.lights.forEach((L, i) => { const e = list[i]; if (!e) { L.intensity = 0; L.position.y = -500; return; } const c = e.c;
-    L.position.set(c.x + Math.sin(c.h) * c.zc, c.y + 1.9, c.z + Math.cos(c.h) * c.zc); L.intensity = (c.flash || 0) * (14 + 171 * NIGHT);   /* 昼は弱く (道が真っ赤に見えた) */ });
+    L.position.set(c.x + Math.sin(c.h) * c.zc, c.y + 1.9, c.z + Math.cos(c.h) * c.zc); L.intensity = (c.flash || 0) * (14 + 125 * NIGHT);   /* 昼は弱く (道が真っ赤に見えた) */ });
 }
 
 /* 手配度の星ごとの追っ手 (ユーザー「星3 ドローンとバン型の警察車両、星4 ヘリとドローン、星5 自衛隊・軍・ヘリ・めっちゃリアルな戦車が撃ってくる/倒そうとしてくる、全部」)
@@ -29521,6 +29591,7 @@ function puUpdate(dt) {
     /* 速さ: 目標へ向かう速さ (近いほど遅く) に、ゆっくり合わせる */
     const ex = tx - a.x, ey = ty - a.y, ez = tz - a.z, el = Math.hypot(ex, ey, ez) || 1, sp = Math.min(vmax, el * (drone ? 1.6 : 0.9)), k = Math.min(1, dt * (drone ? 2.2 : 0.9));
     a.vx += (ex / el * sp - a.vx) * k; a.vy += (ey / el * sp - a.vy) * k; a.vz += (ez / el * sp - a.vz) * k; a.x += a.vx * dt; a.y += a.vy * dt; a.z += a.vz * dt;
+    { const g0 = groundAt(a.x, a.z) + (drone ? 6 : 25); if (a.y < g0) { a.y = g0; a.vy = Math.max(0, a.vy); } }   /* まっすぐ飛ぶとお城山などの地面にもぐっていた: 地面より上に保つ */
     const hs = Math.hypot(a.vx, a.vz); if (hs > 2) { let e = Math.atan2(a.vx, a.vz) - a.h; while (e > Math.PI) e -= 2 * Math.PI; while (e < -Math.PI) e += 2 * Math.PI; a.h += e * Math.min(1, dt * 1.5); }
     else if (!drone || !a.leave) { let e = Math.atan2(S.x - a.x, S.z - a.z) - a.h; while (e > Math.PI) e -= 2 * Math.PI; while (e < -Math.PI) e += 2 * Math.PI; a.h += e * Math.min(1, dt * 1.2); }   /* 止まっている時はこちらを向く */
     const fwd = a.vx * Math.sin(a.h) + a.vz * Math.cos(a.h), lat = a.vx * Math.cos(a.h) - a.vz * Math.sin(a.h);
@@ -29546,7 +29617,11 @@ function puSoundSrc() { const L = PU.snd || (PU.snd = []); L.length = 0;
 /* 空から見ている: ドローン 90m・ヘリ 250m 以内で、間に建物・アーケードの屋根・高架が無い (光線、0.2秒ごと)。見えている間は位置がパトカーへ伝わって集まって来る。
    さえぎられると見失い、パトカー・空の追っ手は最後に見えた所へ向かう (ユーザー「ドローンで位置情報を把握して、パトカーが集まってくる」) */
 function puLos(a) { if (a.losT > PU.t) return a.los; a.losT = PU.t + 0.2; _puA.set(a.x, a.y - 0.6, a.z); _puV.set(S.x - a.x, S.y + 1.4 - a.y + 0.6, S.z - a.z); const L = _puV.length(); _puV.divideScalar(L || 1);
-  _puR.set(_puA, _puV); _puR.far = Math.max(0.1, L - 2); _puR.firstHitOnly = true; const h = _puR.intersectObjects(colliders, false)[0]; _puR.firstHitOnly = false; a.los = !h; return a.los; }
+  if (puArcade()) return a.los = false; _puR.set(_puA, _puV); _puR.far = Math.max(0.1, L - 2); _puR.firstHitOnly = true; const h = _puR.intersectObjects(colliders, false)[0]; _puR.firstHitOnly = false; a.los = !h; return a.los; }
+/* アーケード (大街道・銀天街・道後) の屋根の下: 空からは見えない。屋根は当たりの物 (colliders) に入っていないので、通りの中心線からの距離で見る。大きい道との交差 (屋根が切れる所) は見える */
+function puArcade() { if (!PU.arc) { PU.arc = []; for (const a of (typeof G !== 'undefined' && G && G.arcs) || []) { const w = /大街道/.test(a[0]) ? 6.5 : /銀天街/.test(a[0]) ? 4.6 : /道後温泉商店街/.test(a[0]) ? 4 : 0, p = a[1]; if (!w || (p[0] === p[p.length - 2] && p[1] === p[p.length - 1])) continue; for (let i = 0; i + 3 < p.length; i += 2) PU.arc.push([p[i], p[i + 1], p[i + 2], p[i + 3], w]); } }
+  if (PU.arcT > PU.t) return PU.arcIn; PU.arcT = PU.t + 0.2; let r = false; for (const [x1, z1, x2, z2, w] of PU.arc) { const dx = x2 - x1, dz = z2 - z1, t = THREE.MathUtils.clamp(((S.x - x1) * dx + (S.z - z1) * dz) / (dx * dx + dz * dz || 1), 0, 1); if (Math.hypot(x1 + dx * t - S.x, z1 + dz * t - S.z) < w) { r = true; break; } }
+  if (r && typeof arcadeCrossing === 'function' && arcadeCrossing(S.x, S.z, true)) r = false; return PU.arcIn = r; }
 function puSees() { let any = 0; for (const a of PU.air) { if (a.leave) continue; any = 1; const d = Math.hypot(a.x - S.x, a.z - S.z); if ((a.type === 'drone' ? d < 90 : d < 250) && puLos(a)) { PU.spotT = PU.t; PU.spot = 1; return true; } } PU.spot = any ? 0 : -1; return false; }
 function puSpotHud() {   /* 地図の下: 上空から見られているか */
   if (!PU.hud) { const st = document.createElement('style'); st.textContent = `#puSpot{position:absolute;left:50%;transform:translateX(-50%);bottom:-22px;white-space:nowrap;font:600 11px var(--fn);padding:2px 8px;border-radius:9px;background:rgba(20,22,26,.72);color:#c9ccd2;opacity:0;transition:opacity .25s}#puSpot.on{opacity:1}#puSpot.spot{color:#ff6a5a}#puSpot i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:currentColor;vertical-align:0}#puSpot.spot i{animation:puBl .6s steps(2) infinite}@keyframes puBl{50%{opacity:.25}}`; document.head.appendChild(st);
