@@ -13155,9 +13155,13 @@ function gateArrows() {
   const tex = gateTex((x, w, h) => { x.clearRect(0, 0, w, h); x.lineCap = 'round'; x.lineJoin = 'round';
     /* 太い矢じり (塗りつぶし)。まわりにぼかした光 */
     const draw = a => { x.fillStyle = `rgba(255,255,255,${a})`; x.beginPath(); x.moveTo(w * 0.5, h * 0.1); x.lineTo(w * 0.92, h * 0.78); x.lineTo(w * 0.7, h * 0.9); x.lineTo(w * 0.5, h * 0.52); x.lineTo(w * 0.3, h * 0.9); x.lineTo(w * 0.08, h * 0.78); x.closePath(); x.fill(); };
-    x.filter = 'blur(12px)'; draw(0.6); x.filter = 'none'; draw(1); }, 256, 192);
+    x.filter = 'blur(5px)'; draw(0.3); x.filter = 'none'; draw(1); }, 256, 192);
   const geo = new THREE.PlaneGeometry(3.0, 2.2); geo.rotateX(-Math.PI / 2); geo.rotateY(Math.PI); geo.translate(0, 0, 1.1); geo.rotateX(-0.62); geo.translate(0, 0, -0.9);   /* 矢印の先が +z (進む向き)。後ろの辺を道に付けて先を 35° 起こす (低い追尾カメラから見て、寝かせたままだと数ピクセルに潰れる) */
-  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, fog: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  geo.setAttribute('aFade', new THREE.InstancedBufferAttribute(new Float32Array(GATE_ARW), 1).setUsage(THREE.DynamicDrawUsage));   /* 矢印ごとの濃さ (出入りでふわっと消す) */
+  /* 足し算の光ではなくふつうの透明 (白線の上にかぶせて描く)。トーンマップを通すので、画面に直接描く時 (スマホ・逆の深さでない PC の低画質) も合成の後で描く時も同じ白 (少し落とした白、純白にしない) */
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, fog: false });
+  mat.customProgramCacheKey = () => 'gateArw'; mat.onBeforeCompile = sh => { sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aFade;\nvarying float vFade;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFade = aFade;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vFade;').replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vFade;'); };
   const im = new THREE.InstancedMesh(geo, mat, GATE_ARW); im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.frustumCulled = false; im.renderOrder = 4; im.count = 0;
   im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(GATE_ARW * 3), 3); scene.add(im); GATE.arrows = im; return im;
 }
@@ -13215,10 +13219,10 @@ function gateUpdate(dt) {
     const ph = (GATE.t * 9) % GATE_ARW_GAP; let s = Math.ceil((carS + 12) / GATE_ARW_GAP) * GATE_ARW_GAP - ph; if (s < carS + 12) s += GATE_ARW_GAP;
     for (; s < sEnd && n < GATE_ARW; s += GATE_ARW_GAP) { const [x, z] = gateAtS(s), h = gateHead(s), y = Math.max(typeof driveAt === 'function' ? driveAt(x, z) : -1e9, groundAt(x, z)) + 0.08;
       const turn = Math.max(Math.abs(gateTurn(s)), Math.abs(gateTurn(s + 15)) * 0.9), tk = Math.min(1, Math.max(0, (turn - 0.25) / 0.5));
-      const near = Math.min(1, (s - carS - 12) / 10), far = Math.min(1, (sEnd - s) / 18, (carS + 130 - s) / 30), a = Math.max(0, near * far) * (0.6 + 0.9 * tk) * (0.55 + 0.45 * k / 2.4);
-      C.copy(GATE.white).lerp(GATE.accent, tk).multiplyScalar(a); im.setColorAt(n, C);
+      const near = Math.min(1, (s - carS - 12) / 10), far = Math.min(1, (sEnd - s) / 18, (carS + 130 - s) / 30), a = Math.max(0, Math.min(1, near * far));
+      C.copy(GATE.white).lerp(GATE.accent, tk).multiplyScalar(k); im.setColorAt(n, C); im.geometry.attributes.aFade.array[n] = a;
       M.compose(V.set(x, y, z), Q.setFromAxisAngle(up, h), Sc); im.setMatrixAt(n, M); n++; } }
-  im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  im.count = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; im.geometry.attributes.aFade.needsUpdate = true;
   /* 角の看板: 車の 10m 後ろから 230m 先まで */
   for (const g of GATE.signs) { g.g.visible = racing && carS >= 0 && g.s > carS - 10 && g.s < carS + 230; if (g.g.visible) g.mat.color.setScalar(Math.max(1, k * 0.62)); }
 }
@@ -14146,35 +14150,79 @@ const SND = {
   },
   att(d, ref, far) { if (d >= far) return 0; return Math.min(1, ref / d) ** 1.1 * (1 - (d / far) ** 2); },
   envOn() { return state !== 'menu'; },
+  /* ---- サイレン (パトカー・救急車)。fleet.js (自分の車・街の救急車)・police.js (追っ手)・city.js (遠くの救急車) が毎フレーム SND.sirenSet で位置を知らせる。声は使わない ----
+     救急車「ピーポー」: 960Hz と 770Hz を 0.65秒ずつ (1周期 1.3秒) と 10Hz のビブラート (東京消防庁の研究報告の値)。
+     パトカー「ウーー」: 電子サイレン。約 440Hz から 1.5秒で約 900Hz へ上がり、2.5秒かけて下がる (1周期 4秒。上がりは速く、下がりはモーターが止まるように)。
+     音色は四角い波を少し歪ませてラッパ形のスピーカー (1.6kHz あたりが強く、350Hz より下と 3.5kHz より上は出ない) に通したもの。
+     動く音源: ドップラー・距離・空気の吸収 (遠いと高い音が落ちる)・建物の陰ではこもる (0.3秒ごとに聞き手との間へ光線)・左右・細い道では壁の反射 (city.js の street)。
+     同時に鳴らすのは近い SIR_MAX 台まで。音量は効果音のスライダー */
+  SIR_MAX: 4, sirV: null, sirSeen: new Map(), sirTests: [], sirT: 0,
+  sirenSet(key, type, x, z, vx, vz, opt) {
+    if (!this.C || !isFinite(x) || !isFinite(z) || (this._sirTestOnly && !(key && key.__test))) return; const e = this.sirSeen.get(key) || { ph: Math.random() * 4, occ: 0 };
+    e.type = type === 'amb' ? 'amb' : 'pol'; e.x = x; e.z = z; e.vx = isFinite(vx) ? vx : 0; e.vz = isFinite(vz) ? vz : 0; e.k = opt && isFinite(opt.k) ? Math.max(0, opt.k) : 1; e.own = !!(opt && opt.own); e.seen = performance.now(); this.sirSeen.set(key, e);
+  },
+  sirPitch(e, T) {
+    if (e.type === 'amb') { const u = ((T + e.ph) % 1.3 + 1.3) % 1.3; return (u < 0.65 ? 960 : 770) * (1 + 0.012 * Math.sin(2 * Math.PI * 10 * T)); }
+    const u = ((T + e.ph) % 4 + 4) % 4, lo = 440, hi = 900;
+    if (u < 1.5) return lo + (hi - lo) * (1 - Math.pow(1 - u / 1.5, 2));
+    const x = (u - 1.5) / 2.5, k = 2.2; return lo + (hi - lo) * (Math.exp(-k * x) - Math.exp(-k)) / (1 - Math.exp(-k));
+  },
+  sirenTick(dt, world) {
+    const C = this.C, t = C.currentTime, now = performance.now(); this.sirT += dt;
+    for (const s2 of this.sirTests) { s2.x += s2.vx * dt; s2.z += s2.vz * dt; this.sirenSet(s2, s2.type, s2.x, s2.z, s2.vx, s2.vz); }   /* 確かめ用の動く音源 (tools/sndrec.js) */
+    for (const [k, e] of this.sirSeen) if (now - e.seen > 400) this.sirSeen.delete(k);
+    if (!this.sirV) { if (!this.sirSeen.size) return; this.sirV = this.keep(() => { const V = [], cv = new Float32Array(512); for (let i = 0; i < 512; i++) { const x = i / 511 * 2 - 1; cv[i] = Math.tanh(1.8 * x) / Math.tanh(1.8); }
+      for (let i = 0; i < this.SIR_MAX; i++) { const v = { e: null, o1: this.o('square', 600), o2: this.o('sawtooth', 600), m2: this.g(0.4), hp: this.f('highpass', 350, 0.7), pk: this.f('peaking', 1600, 1.2), sp: this.f('lowpass', 3500, 0.7), g: this.g(0), air: this.f('lowpass', 12000, 0.5), occ: this.f('lowpass', 12000, 0.6), p: this.pan(0) };
+        v.sh = C.createWaveShaper(); v.sh.curve = cv; this.made++; v.pk.gain.value = 6;
+        v.o1.connect(v.sh); v.o2.connect(v.m2); v.m2.connect(v.sh); v.sh.connect(v.hp); v.hp.connect(v.pk); v.pk.connect(v.sp); v.sp.connect(v.g); v.g.connect(v.air); v.air.connect(v.occ); v.occ.connect(v.p); v.p.connect(this.sfx); v.o1.start(); v.o2.start(); V.push(v); }
+      return V; }); }
+    const L = this.lis, list = [...this.sirSeen.values()].map(e => [Math.hypot(e.x - L.x, e.z - L.z), e]).filter(a => a[0] < 700).sort((a, b) => a[0] - b[0]).slice(0, this.SIR_MAX).map(a => a[1]);
+    for (const v of this.sirV) if (v.e && !list.includes(v.e)) v.e = null;
+    for (const e of list) if (!this.sirV.some(v => v.e === e)) { const v = this.sirV.find(v => !v.e); if (v) v.e = e; }
+    const echo = typeof CITY !== 'undefined' && CITY.st && CITY.st.inp;
+    this.sirOcc = (this.sirOcc || 0) - dt; const doOcc = this.sirOcc <= 0; if (doOcc) this.sirOcc = 0.3;
+    for (const v of this.sirV) {
+      if (echo && !v.echo) { v.p.connect(echo); v.echo = true; }   /* 細い道・ビルの間では壁の反射 */
+      const e = v.e; if (!e || !world || this.vol.mute) { v.g.gain.setTargetAtTime(0, t, 0.08); continue; }
+      const R = this.rel(e.x, e.z, e.vx, e.vz), d = isFinite(R.d) ? R.d : 100, dop = isFinite(R.dop) ? 1 + (R.dop - 1) / 1.6 : 1, f = this.sirPitch(e, this.sirT) * dop;   /* SND.rel のドップラーは 1.6 倍に誇張しているので、サイレンは本物の大きさに戻す */
+      v.o1.frequency.setTargetAtTime(f, t, e.type === 'amb' ? 0.004 : 0.02); v.o2.frequency.setTargetAtTime(f * 1.003, t, e.type === 'amb' ? 0.004 : 0.02);
+      if (doOcc && !e.own) { let blk = 0; try { const rc = this._rc || (this._rc = new THREE.Raycaster()); rc.firstHitOnly = true; const o = new THREE.Vector3(L.x, groundAt(L.x, L.z) + 1.6, L.z), dx = e.x - L.x, dz = e.z - L.z, dl = Math.hypot(dx, dz);
+        if (dl > 4) { rc.set(o, new THREE.Vector3(dx / dl, 0, dz / dl)); rc.far = dl - 2; blk = rc.intersectObjects(colliders, false).length ? 1 : 0; } } catch (er) {} e.occ = blk; }
+      e.os = (e.os || 0) + ((e.own ? 0 : e.occ) - (e.os || 0)) * 0.3;
+      v.air.frequency.setTargetAtTime(Math.max(1500, 16000 / (1 + d / 40)), t, 0.1); v.occ.frequency.setTargetAtTime(12000 - e.os * 11000, t, 0.15);   /* 建物の陰では 1kHz あたりまでこもる */
+      v.g.gain.setTargetAtTime((e.own ? 0.11 : 0.16 * this.att(d, 22, 700)) * e.k * (1 - e.os * 0.45), t, 0.06); if (v.p.pan) v.p.pan.setTargetAtTime(e.own ? 0 : (isFinite(R.pan) ? R.pan : 0), t, 0.06);
+    }
+  },
+  sirStats() { return this.sirV ? this.sirV.filter(v => v.e).map(v => ({ type: v.e.type, d: Math.round(Math.hypot(v.e.x - this.lis.x, v.e.z - this.lis.z)), f: Math.round(v.o1.frequency.value), g: +v.g.gain.value.toFixed(4), occ: +(v.e.os || 0).toFixed(2) })) : []; },
   /* ---- 車種ごとのエンジン (自分の車と一般車で共通) ----
      cyl 気筒数 (燃える回数 = 回転 / 60 × cyl / 2、two = 2ストロークは × cyl)、idle / red アイドリングと上限の回転、shift 変速する速さ (m/s、1速→2速…)。
      cvt = 無段変速 (スクーター)、wave 音色、sub 半分の高さの唸り (少ない気筒・V8 のドロドロ)、clat 噴射・バルブのカチカチ、lp0/lpR/lpL こもり具合 (基本・回転・踏み込み)、
      g 大きさ (バスを 1)、tb ターボ、air エアブレーキ・空気で変速、exb 排気ブレーキ、ex エンジンの位置 (前 +、後ろ -、m)、horn ホーンの2音 */
   ENGP: {
-    bus: { cyl: 6, idle: 620, red: 2400, shift: [4.7, 8.9, 11.7, 16.4, 21.7], wave: 'diesel', sub: 0.55, clat: 1, lp0: 200, lpR: 700, lpL: 900, g: 1, tb: 1, air: 1, exb: 1, ex: -4.8, horn: [330, 415] },
-    deco: { cyl: 8, idle: 600, red: 2400, shift: [4.2, 8, 12, 17, 23], wave: 'diesel', sub: 0.7, clat: 1, lp0: 220, lpR: 750, lpL: 950, g: 1.2, tb: 1, air: 1, exb: 1, ex: 3, horn: [300, 378] },
-    truck: { cyl: 4, idle: 700, red: 3000, shift: [3.5, 7, 11, 16, 22], wave: 'diesel', sub: 0.4, clat: 1.3, lp0: 260, lpR: 900, lpL: 900, g: 0.85, tb: 0.6, air: 0.6, exb: 1, ex: 1.2, horn: [350, 440] },
-    van: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 1, lp0: 300, lpR: 1000, lpL: 800, g: 0.65, tb: 0.5, ex: 1.6, horn: [400, 500] },
-    ambulance: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 0.9, lp0: 300, lpR: 1000, lpL: 800, g: 0.7, tb: 0.5, ex: 1.6, horn: [400, 500] },
-    kei: { cyl: 3, idle: 850, red: 6500, shift: [4, 8, 13, 19], wave: 'buzz', sub: 0.5, clat: 0.25, lp0: 600, lpR: 1600, lpL: 900, g: 0.7, ex: 0.3, horn: [500, 630] },
-    sedan: { cyl: 4, idle: 700, red: 6000, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.15, clat: 0.1, lp0: 350, lpR: 1300, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] },
-    suv: { cyl: 4, idle: 700, red: 5800, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.2, clat: 0.12, lp0: 320, lpR: 1200, lpL: 800, g: 0.6, ex: 1.6, horn: [410, 515] },
-    crown: { cyl: 6, idle: 650, red: 6200, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.08, clat: 0.05, lp0: 330, lpR: 1200, lpL: 700, g: 0.48, ex: 1.7, horn: [415, 520] },
-    taxi: { cyl: 4, idle: 750, red: 5000, shift: [4, 8.5, 14, 21], wave: 'lpg', sub: 0.3, clat: 0.45, lp0: 300, lpR: 1000, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] },
-    minivan: { cyl: 4, idle: 650, red: 6000, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.1, clat: 0.05, lp0: 300, lpR: 900, lpL: 600, g: 0.38, ex: 1.6, horn: [420, 520] },
-    lux: { cyl: 12, idle: 600, red: 5500, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.02, clat: 0, lp0: 250, lpR: 700, lpL: 500, g: 0.26, ex: 1.8, horn: [440, 554] },
-    police: { cyl: 6, idle: 750, red: 7000, shift: [6, 12, 19, 27, 35, 43], wave: 'sport', sub: 0.25, clat: 0.08, lp0: 450, lpR: 2200, lpL: 1500, g: 0.8, ex: 1.6, horn: [420, 520] },
-    scooter2: { cyl: 1, two: 1, idle: 1600, red: 9000, cvt: 15, wave: 'ring', sub: 0.1, clat: 0.4, lp0: 900, lpR: 3000, lpL: 1200, g: 0.5, ex: -0.3, horn: [520, 650] },
-    scooter4: { cyl: 1, idle: 1400, red: 8000, cvt: 15, wave: 'putt', sub: 0.5, clat: 0.3, lp0: 500, lpR: 1500, lpL: 900, g: 0.45, ex: -0.3, horn: [520, 650] },
-    tank: { cyl: 12, idle: 600, red: 2600, shift: [2, 4, 7, 10, 14], wave: 'diesel', sub: 0.7, clat: 1.4, lp0: 150, lpR: 500, lpL: 700, g: 1.3, tb: 1, ex: -2.5, horn: [300, 378] },
-    heli: { rotor: 1, cyl: 2, idle: 600, red: 700, cvt: 30, wave: 'thump', sub: 0.6, clat: 0, lp0: 300, lpR: 400, lpL: 600, g: 1.1, tb: 1.5, ex: 0, horn: [420, 520] },
+    bus: { cyl: 6, idle: 620, red: 2400, shift: [4.7, 8.9, 11.7, 16.4, 21.7], wave: 'diesel', sub: 0.55, clat: 1, lp0: 200, lpR: 700, lpL: 900, g: 1, tb: 1, air: 1, exb: 1, ex: -4.8, horn: [330, 415] , rumble: 0.35, intake: 0.25 },
+    deco: { cyl: 8, idle: 600, red: 2400, shift: [4.2, 8, 12, 17, 23], wave: 'diesel', sub: 0.7, clat: 1, lp0: 220, lpR: 750, lpL: 950, g: 1.2, tb: 1, air: 1, exb: 1, ex: 3, horn: [300, 378] , rumble: 0.45, intake: 0.3 },
+    truck: { cyl: 4, idle: 700, red: 3000, shift: [3.5, 7, 11, 16, 22], wave: 'diesel', sub: 0.4, clat: 1.3, lp0: 260, lpR: 900, lpL: 900, g: 0.85, tb: 0.6, air: 0.6, exb: 1, ex: 1.2, horn: [350, 440] , rumble: 0.3, intake: 0.3 },
+    van: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 1, lp0: 300, lpR: 1000, lpL: 800, g: 0.65, tb: 0.5, ex: 1.6, horn: [400, 500] , rumble: 0.15, intake: 0.35 },
+    ambulance: { cyl: 4, idle: 750, red: 3600, shift: [4, 8, 13, 19, 26], wave: 'diesel', sub: 0.35, clat: 0.9, lp0: 300, lpR: 1000, lpL: 800, g: 0.7, tb: 0.5, ex: 1.6, horn: [400, 500] , rumble: 0.15, intake: 0.35 },
+    kei: { cyl: 3, idle: 850, red: 6500, shift: [4, 8, 13, 19], wave: 'buzz', sub: 0.5, clat: 0.25, lp0: 600, lpR: 1600, lpL: 900, g: 0.7, ex: 0.3, horn: [500, 630] , pop: 0.5, intake: 0.6 },
+    sedan: { cyl: 4, idle: 700, red: 6000, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.15, clat: 0.1, lp0: 350, lpR: 1300, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] , pop: 0.35, intake: 0.6 },
+    suv: { cyl: 4, idle: 700, red: 5800, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.2, clat: 0.12, lp0: 320, lpR: 1200, lpL: 800, g: 0.6, ex: 1.6, horn: [410, 515] , pop: 0.3, intake: 0.5 },
+    crown: { cyl: 6, idle: 650, red: 6200, shift: [4.5, 9, 14, 20, 27, 34], wave: 'smooth', sub: 0.08, clat: 0.05, lp0: 330, lpR: 1200, lpL: 700, g: 0.48, ex: 1.7, horn: [415, 520] , pop: 0.2, intake: 0.5 },
+    taxi: { cyl: 4, idle: 750, red: 5000, shift: [4, 8.5, 14, 21], wave: 'lpg', sub: 0.3, clat: 0.45, lp0: 300, lpR: 1000, lpL: 800, g: 0.55, ex: 1.6, horn: [420, 520] , pop: 0.15, intake: 0.45 },
+    minivan: { cyl: 4, idle: 650, red: 6000, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.1, clat: 0.05, lp0: 300, lpR: 900, lpL: 600, g: 0.38, ex: 1.6, horn: [420, 520] , intake: 0.3 },
+    lux: { cyl: 12, idle: 600, red: 5500, shift: [5, 10, 16, 23, 30, 37], wave: 'smooth', sub: 0.02, clat: 0, lp0: 250, lpR: 700, lpL: 500, g: 0.26, ex: 1.8, horn: [440, 554] , intake: 0.15 },
+    police: { cyl: 6, idle: 750, red: 7000, shift: [6, 12, 19, 27, 35, 43], wave: 'sport', sub: 0.25, clat: 0.08, lp0: 450, lpR: 2200, lpL: 1500, g: 0.8, ex: 1.6, horn: [420, 520] , pop: 1, intake: 1 },
+    scooter2: { cyl: 1, two: 1, idle: 1600, red: 9000, cvt: 15, wave: 'ring', sub: 0.1, clat: 0.4, lp0: 900, lpR: 3000, lpL: 1200, g: 0.5, ex: -0.3, horn: [520, 650] , pop: 0.6, intake: 0.8 },
+    scooter4: { cyl: 1, idle: 1400, red: 8000, cvt: 15, wave: 'putt', sub: 0.5, clat: 0.3, lp0: 500, lpR: 1500, lpL: 900, g: 0.45, ex: -0.3, horn: [520, 650] , pop: 0.3, intake: 0.6 },
+    tank: { cyl: 12, idle: 600, red: 2600, shift: [2, 4, 7, 10, 14], wave: 'diesel', sub: 0.7, clat: 1.4, lp0: 150, lpR: 500, lpL: 700, g: 1.3, tb: 1, ex: -2.5, horn: [300, 378] , rumble: 0.55, intake: 0.5, tracks: 1 },
+    heli: { rotor: 1, cyl: 2, idle: 600, red: 700, cvt: 30, wave: 'thump', sub: 0.6, clat: 0, lp0: 950, lpR: 400, lpL: 600, g: 1.7, tb: 1.5, ex: 0, horn: [420, 520] , intake: 0 },
   },
   /* 車の種類の名前 (一般車の kind、車種のモデル名、メニューの「車をえらぶ」の名前) → 設定表の名前 */
   engKey(kind, model) {
     const k = String(kind || '') + ' ' + String(model || '');
     if (/heli|ヘリ/.test(k)) return 'heli'; if (/tank|戦車/.test(k)) return 'tank';
     if (/scooter4|cub/.test(k)) return 'scooter4'; if (/scooter|moped|bike_m|原付/.test(k)) return 'scooter2';
-    if (/police|patrol|パトカー/.test(k)) return 'police'; if (/century|royal|lux/.test(k)) return 'lux'; if (/alphard|minivan|noah|voxy/.test(k)) return 'minivan';
+    if (/police|patrol|unmarked|パトカー/.test(k)) return 'police'; if (/century|royal|lux/.test(k)) return 'lux'; if (/alphard|minivan|noah|voxy/.test(k)) return 'minivan';
     if (/ambulance|himedic/.test(k)) return 'ambulance'; if (/bus_route|^bus\b|ergamio/.test(k)) return 'bus'; if (/^truck\b|deco/.test(k) && !/_/.test(String(kind))) return 'deco';
     if (/truck_|toyoace|dutro|elf|canter/.test(k)) return 'truck'; if (/kei|carry|keitruck/.test(k)) return 'kei'; if (/taxi/.test(k)) return 'taxi';
     if (/hiace|minibus|coaster|van/.test(k)) return 'van'; if (/crown/.test(k)) return 'crown'; if (/suv/.test(k)) return 'suv';
@@ -14275,6 +14323,11 @@ const SND = {
       E.slfo = this.o('sine', 7); E.slg = this.g(40); E.slfo.connect(E.slg); E.slg.connect(E.so.frequency);
       for (const n of [E.o1, E.o2, E.o3, E.cn, E.cmod, E.tb, E.tb2, E.rn, E.sn, E.so, E.slfo, E.xn, E.xmod, E.rt, E.cpn, E.cpmod, E.hn1, E.hn2, E.hn3, E.hn4, E.tn]) n.start();
       E.air = 1; E.cpOn = false;
+      /* 吸気の「ゴォー」(踏み込んで回すと)、ディーゼルの低いうなり (燃える周期の半分)、気筒ごとの燃え方のわずかなむら (クランク1回転の半分の揺れ) */
+      E.inn = this.nz(this.pink); E.inbp = this.f('bandpass', 600, 1.1); E.ing = this.g(0); E.inn.connect(E.inbp); E.inbp.connect(E.ing); E.ing.connect(E.cab);
+      E.rb = this.o('sine', 25); E.rbg = this.g(0); E.rb.connect(E.rbg); E.rbg.connect(E.cab);
+      E.lo = this.o('sine', 5); E.log = this.g(0); E.lo.connect(E.log); E.log.connect(E.g.gain);
+      E.inn.start(); E.rb.start(); E.lo.start(); E.cutT = 0;
       return E; });
     const E = this.eng, dt = Math.min(0.05, Math.max(0.001, (t - (E.lt || t)) || 0.016)); E.lt = t;
     const sp = Math.abs(v);
@@ -14288,7 +14341,7 @@ const SND = {
     const R = [0, 5.2, 3.0, 2.0, 1.45, 1.0, 0.76], K = 98;   /* ギア比 × 最終減速 (m/s → rpm) */
     let target;
     if (ext) { const gr = (S.gear | 0) + 1; target = typeof S.rpmR === 'number' && isFinite(S.rpmR) ? S.rpmR : S.rpm > 50 ? S.rpm : (sp < 0.2 && !thr ? 620 : 620 + Math.max(0, (S.rpm - 0.3) / 0.7) * 1650);   /* 物理の回転数 S.rpmR (rpm、トルコンのすべりと変速で落ちる回転まで入っている) をそのまま使う。無ければ S.rpm (0.3〜1) から戻す */
-      if (gr !== E.gear) { if (gr > E.gear) this.shiftPuff(); E.gear = gr; } E.shiftT = S.shiftT > 0 ? 0.45 : 0; }
+      if (gr !== E.gear) { if (gr > E.gear && P.air) this.shiftPuff(); E.gear = gr; } E.shiftT = S.shiftT > 0 ? 0.45 : 0; }
     else if (pk !== 'bus') { const th = typeof S.thr === 'number' && isFinite(S.thr) ? Math.max(0, Math.min(1, S.thr)) : thr ? 1 : 0;
       target = this.engRpm(E.st, P, sp, th, dt); const gr = (E.st.g | 0) + 1; if (gr !== E.gear) { if (gr > E.gear && P.air) this.shiftPuff(); E.gear = gr; } E.shiftT = E.st.shiftT > 0 ? 0.3 : 0; }
     else {
@@ -14303,17 +14356,23 @@ const SND = {
       if (v < -0.2) target = 650 + sp * 260 + (thr ? 0 : 0);
     }
     target = Math.min(P.red + 100, Math.max(P.idle - 30, isFinite(target) ? target : P.idle));
+    if (E.gear > (E.pgr || 1)) E.cutT = 0.12; E.pgr = E.gear; E.cutT = Math.max(0, (E.cutT || 0) - dt);   /* 変速の瞬間 (0.12秒) は駆動が抜けて音がすっと切れる */
     E.rpm += (target - E.rpm) * Math.min(1, dt * (typeof S.rpmR === 'number' ? 25 : target < E.rpm - 150 ? 14 : 5));   /* S.rpmR は物理側で滑らかなので、ほぼそのまま追う */   /* 変速で回転が落ちるときは速く追う */
     const wantLoad = (thr && !(E.shiftT > 0.2) ? 1 : 0) + (S.braking ? 0 : 0); E.load += (wantLoad - E.load) * Math.min(1, dt * (wantLoad > E.load ? 5 : 3));
     E.spool += ((E.load * Math.min(1, (E.rpm - P.idle - 300) / ((P.red - P.idle) * 0.7))) - E.spool) * Math.min(1, dt * (E.load > 0.5 ? 1.2 : 2.5));
-    const fire = Math.max(5, E.rpm / 60 * (P.two ? P.cyl : P.cyl / 2)) * (P.rotor ? 0.6 : 1), r01 = Math.max(0, Math.min(1, (E.rpm - P.idle) / (P.red - P.idle)));   /* 4ストロークは2回転で全部の気筒が1回ずつ燃える (6気筒なら1回転で3回) */
+    const fire = P.rotor ? 21 * (0.95 + 0.1 * E.load) : Math.max(5, E.rpm / 60 * (P.two ? P.cyl : P.cyl / 2)), r01 = Math.max(0, Math.min(1, (E.rpm - P.idle) / (P.red - P.idle)));   /* 4ストロークは2回転で全部の気筒が1回ずつ燃える (6気筒なら1回転で3回) */
     E.o1.frequency.setTargetAtTime(fire, t, 0.03); E.o2.frequency.setTargetAtTime(fire / 2 * 1.004, t, 0.03); E.o3.frequency.setTargetAtTime(fire * 2.01, t, 0.03); E.cmod.frequency.setTargetAtTime(fire, t, 0.03);
     E.lp.frequency.setTargetAtTime(P.lp0 + r01 * P.lpR + E.load * P.lpL, t, 0.06);
     /* エンジンの位置 (後ろの車軸の後ろ 約4.8m): 外からは後ろから聞こえ、運転席 (camMode 2) では遠くこもる */
     const inCab = camMode === 2, fx = Math.sin(S.h), fz = Math.cos(S.h), ER = this.rel(S.x + fx * P.ex, S.z + fz * P.ex);   /* エンジンの位置 (バスは後ろ、乗用車は前) */
     E.ep.pan && E.ep.pan.setTargetAtTime(inCab ? ER.pan * 0.15 : ER.pan, t, 0.05);
     E.ed.gain.setTargetAtTime(inCab ? (P.ex < 0 ? 0.6 : 0.75) : Math.min(1.25, 9 / Math.max(1, ER.d)), t, 0.1); E.cab.frequency.setTargetAtTime(inCab ? (P.ex < 0 ? 650 : 900) + E.load * 400 : Math.max(2500, 12000 - ER.d * 120), t, 0.1);
-    E.g.gain.setTargetAtTime((0.025 + r01 * 0.1 + E.load * 0.12) * P.g, t, 0.08);   /* アイドリングはかすかに。踏んだときと回したときだけ太く鳴る */
+    const cut = E.cutT > 0 ? 0.3 : 1, eg = (0.025 + r01 * 0.1 + E.load * 0.12) * P.g * cut;
+    E.g.gain.setTargetAtTime(eg, t, E.cutT > 0 ? 0.012 : 0.06);
+    E.log.gain.setTargetAtTime(eg * 0.14, t, 0.1); E.lo.frequency.setTargetAtTime(Math.max(2, E.rpm / 120), t, 0.05);   /* 気筒ごとのむら */
+    E.inbp.frequency.setTargetAtTime(300 + r01 * 1600 + E.load * 300, t, 0.08); E.ing.gain.setTargetAtTime((P.intake ?? 0.4) * E.load * (0.2 + r01 * 0.8) * 0.045 * P.g * cut, t, 0.06);   /* 吸気 */
+    E.rb.frequency.setTargetAtTime(Math.max(8, fire / 2), t, 0.03); E.rbg.gain.setTargetAtTime((P.rumble || 0) * (0.4 + E.load * 0.6) * 0.12 * cut, t, 0.08);   /* ディーゼルの低いうなり */
+    if (P.pop && E.pthr && !thr && r01 > 0.4) this.pops(P.pop); E.pthr = thr;   /* 回したままアクセルを戻すとパンパン */   /* アイドリングはかすかに。踏んだときと回したときだけ太く鳴る */
     E.cg.gain.setTargetAtTime((0.08 + E.load * 0.4) * P.clat, t, 0.1);
     E.tb.frequency.setTargetAtTime(1800 + E.spool * 4200, t, 0.15); E.tb2.frequency.setTargetAtTime((1800 + E.spool * 4200) * 2.03, t, 0.15); E.tbg.gain.setTargetAtTime(E.spool * 0.016 * (P.tb || 0) + (P.rotor ? 0.012 : 0), t, E.load > 0.5 ? 0.15 : 0.6);   /* 抜けるときはゆっくり回転が下がる */
     if (P.tb && E.pload > 0.8 && E.load < 0.4 && E.spool > 0.5) this.puff(0.05, 3500, 0.25);   /* アクセルを戻したときのプシュッ */
@@ -14429,6 +14488,11 @@ const SND = {
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.07, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0005, t0 + 1.2); n.start(t0); n.stop(t0 + 1.25); }); this.count('unloader'); },
   revBeep() { this.shot(1, 0.6, function revBeep(t0) { const S2 = SND, o = S2.o('square', 1180), lp = S2.f('lowpass', 3000), g = S2.g(0); o.connect(lp); lp.connect(g); g.connect(S2.carBus);
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.035, t0 + 0.01); g.gain.setValueAtTime(0.035, t0 + 0.42); g.gain.linearRampToValueAtTime(0, t0 + 0.45); o.start(t0); o.stop(t0 + 0.47); }); this.count('revBeep'); },
+  pops(k) { const E = this.eng; if (!E) return; const n = 2 + Math.floor(Math.random() * 5 * k);
+    this.shot(0, 0.9, function pops(t0) { const S2 = SND, out = S2.g(1); out.connect(E.cab);
+      for (let i = 0; i < n; i++) { const tt = t0 + 0.04 + Math.random() * 0.6, nz = S2.nz(S2.white, false), bp = S2.f('bandpass', 900 + Math.random() * 1700, 2), g = S2.g(0), o = S2.o('sine', 110), og = S2.g(0);
+        nz.connect(bp); bp.connect(g); g.connect(out); g.gain.setValueAtTime(0.06 * k, tt); g.gain.exponentialRampToValueAtTime(0.0005, tt + 0.03); nz.start(tt); nz.stop(tt + 0.05);
+        o.connect(og); og.connect(out); og.gain.setValueAtTime(0.05 * k, tt); og.gain.exponentialRampToValueAtTime(0.0005, tt + 0.05); o.start(tt); o.stop(tt + 0.07); } }); this.count('pops'); },
   shiftPuff() { this.puff(0.03, 1800, 0.18); },
   puff(vol, fr, dur) { this.shot(0, dur, function puff(t0) { const S2 = SND, n = S2.nz(S2.white, false), hp = S2.f('bandpass', fr, 0.8), g = S2.g(0); n.connect(hp); hp.connect(g); g.connect(S2.carBus);
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + 0.015); g.gain.exponentialRampToValueAtTime(0.0005, t0 + dur); n.start(t0); n.stop(t0 + dur + 0.05); }); },
@@ -14700,6 +14764,7 @@ const SND = {
     if (performance.now() - this.carT > 200) this.carBus.gain.setTargetAtTime(0, t, 0.05);
     const world = state !== 'menu' && state !== 'pause';
     this.envScene.gain.setTargetAtTime(state === 'menu' ? 0 : state === 'pause' ? 0.25 : 1, t, 0.3);
+    try { this.sirenTick(dt, world && $('soundToggle').checked && !this._sirOff); } catch (er) { if (!this._sirErr) { this._sirErr = 1; console.warn('siren', er); } }
     if (!world || !$('soundToggle').checked) { if (this.tv) for (const v of this.tv) { v.eg.gain.setTargetAtTime(0, t, 0.05); v.ng.gain.setTargetAtTime(0, t, 0.05); } return; }
     this.trafficVoices(dt); this.tramEvents(dt); this.signalSounds(dt); this.ambient(dt); this.weather(dt);
   },
@@ -14714,7 +14779,7 @@ const SND = {
     return { ctx: this.C ? this.C.state : 'none', live: this.live, shots: this.shots, dropped: this.dropped, rmsDb: this.rms(), vol: this.vol, state,
       eng: E ? { prof: E.pk, rpm: Math.round(E.rpm), gear: E.gear, load: r(E.load), gain: r(E.g.gain.value), tire: r(E.sg.gain.value), tireHi: r(E.sg2.gain.value), scrub: r(E.scg.gain.value), road: r(E.rg.gain.value), turbo: r(E.tbg.gain.value), blink: E.blink, car: r(this.carBus.gain.value), exb: r(E.xg.gain.value), comp: r(E.cpg.gain.value), air: r(E.air), horn: r(E.hg.gain.value), hornVerb: r(E.hsend.gain.value), hornEcho: r(E.hdsend.gain.value), hornDelay: r(E.hdel.delayTime.value), tread: r(E.tng.gain.value), engDist: r(E.ed.gain.value), engCut: Math.round(E.cab.frequency.value), engPan: E.ep.pan ? r(E.ep.pan.value) : 0 } : null,
       traffic: this.tv ? this.tv.filter(v => v.car).map(v => ({ d: Math.round(Math.hypot(v.car.x - this.lis.x, v.car.z - this.lis.z)), f: Math.round(v.o.frequency.value), g: r(v.eg.gain.value + v.ng.gain.value), pan: v.p.pan ? r(v.p.pan.value) : 0 })) : [],
-      amb: A ? { hum: r(A.humG.gain.value), far: r(A.farG.gain.value), wind: r(A.windG.gain.value), crowd: r(A.crowdG.gain.value), bugs: r(A.bugG.gain.value), crowdBuf: !!A.crowd } : null, place: { crowd: r(this.place.crowd), quiet: r(this.place.quiet), urban: r(this.place.urban) }, signal: this.sigNow || '', wx: this.wx ? { rain: r(this.wx.g.gain.value), roof: r(this.wx.rg.gain.value), wetBus: r(this.wx.sg.gain.value), wetCars: r(this.wx.tg.gain.value) } : null, ev: this.ev };
+      amb: A ? { hum: r(A.humG.gain.value), far: r(A.farG.gain.value), wind: r(A.windG.gain.value), crowd: r(A.crowdG.gain.value), bugs: r(A.bugG.gain.value), crowdBuf: !!A.crowd } : null, place: { crowd: r(this.place.crowd), quiet: r(this.place.quiet), urban: r(this.place.urban) }, signal: this.sigNow || '', sirens: this.sirStats(), wx: this.wx ? { rain: r(this.wx.g.gain.value), roof: r(this.wx.rg.gain.value), wetBus: r(this.wx.sg.gain.value), wetCars: r(this.wx.tg.gain.value) } : null, ev: this.ev };
   },
 };
 window.__snd = SND;
@@ -16100,12 +16165,14 @@ const CITY = {
   traffic(dt) {
     const t = this.t, L = SND.lis;
     if (!this.tv) this.tv = SND.keep(() => { const V = []; for (let i = 0; i < this.VO; i++) {
-      const v = { car: null, o: SND.o('sawtooth', 50), o2: SND.o('square', 25), lp: SND.f('lowpass', 400, 1), eg: SND.g(0), n: SND.nz(SND.pink), bp: SND.f('bandpass', 700, 0.7), ng: SND.g(0), w: SND.nz(SND.white), wbp: SND.f('bandpass', 3000, 0.6), wg: SND.g(0), air: SND.f('lowpass', 12000, 0.5), p: SND.pan(0) };
+      const v = { car: null, o: SND.o('sawtooth', 50), o2: SND.o('square', 25), lp: SND.f('lowpass', 400, 1), eg: SND.g(0), n: SND.nz(SND.pink), bp: SND.f('bandpass', 700, 0.7), ng: SND.g(0), w: SND.nz(SND.white), wbp: SND.f('bandpass', 3000, 0.6), wg: SND.g(0), air: SND.f('lowpass', 12000, 0.5), p: SND.pan(0), xo: SND.o('square', 40), xbp: SND.f('bandpass', 900, 1.5), xg: SND.g(0) };   /* xo: 戦車のキャタピラの「ガラガラ」・ヘリのタービンの「キーン」 */
+      v.xo.connect(v.xbp); v.xbp.connect(v.xg); v.xg.connect(v.air); v.xo.start();
       const h = v.h = SND.g(0.4); v.o.connect(v.lp); v.o2.connect(h); h.connect(v.lp); v.lp.connect(v.eg); v.eg.connect(v.air); v.n.connect(v.bp); v.bp.connect(v.ng); v.ng.connect(v.air); v.w.connect(v.wbp); v.wbp.connect(v.wg); v.wg.connect(v.air); v.air.connect(v.p); v.p.connect(this.bus);
       v.o.start(); v.o2.start(); v.n.start(); v.w.start(); V.push(v); } return V; });
     const cand = [];
     for (const c of traffic) { if (c.parked || c.fly || !c.obj) continue; const d = Math.hypot(c.x - L.x, c.z - L.z); if (d < 90) cand.push([d - Math.min(20, (c.v || 0) * 1.5), c]); }   /* 走っている車を少し優先 */
     if (typeof puSoundSrc === 'function') for (const c of puSoundSrc()) { const d = Math.hypot(c.x - L.x, c.z - L.z); if (d < 90) cand.push([d - 200, c]); }   /* 手配度の追っ手 (pursuit.js): 戦車・ヘリのエンジン (SND.ENGP の tank・heli、多くて3つ)。大きい音なので必ず先に */
+    for (const f of (this._fake || [])) { f.x += Math.sin(f.h) * f.v * dt; f.z += Math.cos(f.h) * f.v * dt; const d = Math.hypot(f.x - L.x, f.z - L.z); if (d < 90) cand.push([d - 30, f]); }   /* 確かめ用の動く車 (tools/sndrec.js) */
     cand.sort((a, b) => a[0] - b[0]); const want = new Set(cand.slice(0, this.VO).map(a => a[1]));
     for (const v of this.tv) if (v.car && !want.has(v.car)) v.car = null;
     for (const c of want) if (!this.tv.some(v => v.car === c)) { const v = this.tv.find(v => !v.car); if (v) v.car = c; }
@@ -16117,10 +16184,10 @@ const CITY = {
       const acc = (sp - (c._pv ?? sp)) / Math.max(dt, 1e-3); c._pv = sp; c._acc = this.sm(c._acc || 0, acc, Math.min(1, dt * 4));
       /* 車種ごとのエンジン (sound.js の SND.ENGP): 軽は3気筒のブーン、セダンは滑らか、トラック・救急車はディーゼル、高級車はほとんど聞こえない、など。回転は速さと加速から、変速つき */
       const ek = c._ek || (c._ek = SND.engKey(c.kind, c.model)), P = SND.ENGP[ek] || SND.ENGP.sedan;
-      if (v.pk !== ek) { v.pk = ek; v.o.setPeriodicWave(SND.engWave(P.wave)); v.h.gain.value = Math.min(0.6, P.sub * 0.8); }
+      if (v.pk !== ek) { v.pk = ek; v.o.setPeriodicWave(SND.engWave(P.wave)); v.h.gain.value = Math.min(0.6, P.sub * 0.8); v.xo.type = P.rotor ? 'sine' : 'square'; }
       const load = c._acc > 0.4 ? 1 : c._acc < -0.4 ? 0.2 : 0.5, thr = sp < 0.3 ? 0 : c._acc > 0.4 ? 1 : c._acc < -0.4 ? 0 : 0.3;   /* 止まっているときはアイドリング */
       const rpmR = SND.engRpm(c._es || (c._es = {}), P, sp, thr, dt), rpm = Math.max(0, Math.min(1, (rpmR - P.idle) / (P.red - P.idle)));
-      const f0 = Math.max(5, rpmR / 60 * (P.two ? P.cyl : P.cyl / 2)) * (P.rotor ? 0.6 : 1);
+      const f0 = P.rotor ? 21 * (0.95 + 0.1 * load) : Math.max(5, rpmR / 60 * (P.two ? P.cyl : P.cyl / 2));   /* ヘリは羽根が空気をたたく回数 (約21回/秒) */
       v.o.frequency.setTargetAtTime(f0 * R.dop, t, 0.1); v.o2.frequency.setTargetAtTime(f0 * 0.5 * R.dop, t, 0.1); v.lp.frequency.setTargetAtTime((P.lp0 * 0.8 + rpm * P.lpR * 0.5 + load * P.lpL * 0.3) * R.dop, t, 0.1);
       v.bp.frequency.setTargetAtTime((300 + sp * 40) * R.dop, t, 0.15); v.wbp.frequency.setTargetAtTime((2200 + sp * 90) * R.dop, t, 0.15);
       v.air.frequency.setTargetAtTime(R.lp, t, 0.1); v.p.pan && v.p.pan.setTargetAtTime(R.pan, t, 0.05);
@@ -16129,6 +16196,9 @@ const CITY = {
       v.eg.gain.setTargetAtTime((sp < 0.3 ? idle : R.a * 0.04 * P.g * (0.45 + rpm * 0.4 + load * 0.4)) * low, t, 0.12);
       v.ng.gain.setTargetAtTime(R.a * Math.min(1, sp / 14) ** 1.4 * (heavy ? 0.1 : 0.06) * low, t, 0.1);
       v.wg.gain.setTargetAtTime(R.a * wet * Math.min(1, sp / 10) * (heavy ? 0.08 : 0.055) * low, t, 0.1);
+      if (P.tracks) { v.xo.frequency.setTargetAtTime(Math.max(3, sp / 0.17) * R.dop, t, 0.1); v.xbp.frequency.setTargetAtTime(700, t, 0.2); v.xg.gain.setTargetAtTime(R.a * Math.min(1, sp / 3) * 0.06 * low, t, 0.1); }   /* キャタピラの板 (約17cm ごと) が地面をたたく */
+      else if (P.rotor) { v.xo.frequency.setTargetAtTime(6200 * R.dop, t, 0.1); v.xbp.frequency.setTargetAtTime(6200, t, 0.2); v.xg.gain.setTargetAtTime(R.a * 0.012 * low, t, 0.1); }   /* タービンの高い音 */
+      else v.xg.gain.setTargetAtTime(0, t, 0.2);
       /* すれ違う大型車: 近くを速く通ると、風圧の「ゴォッ」 */
       if (heavy && sp > 6 && R.d < 8 && !c._gust) { c._gust = 1; this.gust(R, Math.min(1, sp / 14)); } else if (R.d > 20) c._gust = 0;
       /* 一般車のバス: 停まるとエアブレーキ、発進でうなる (音は sound.js の道具) */
@@ -16517,9 +16587,11 @@ const CITY = {
   sv: null,
   siren() { if (this.sv) return; const L = SND.lis, an = Math.random() * 6.28, d0 = 150 + Math.random() * 250, ux = Math.cos(an + 1.57), uz = Math.sin(an + 1.57);
     const v = { x: L.x + Math.cos(an) * d0 - ux * 280, z: L.z + Math.sin(an) * d0 - uz * 280, vx: ux * 14, vz: uz * 14, T: 0, dur: 40 };
+    if (typeof SND.sirenSet === 'function') { v.shared = true; this.sv = v; this.count('siren'); return; }   /* 音は sound.js のサイレン (ピーポー・ドップラー・建物の陰) */
     SND.keep(() => { v.o = SND.o('square', 960); v.lp = SND.f('lowpass', 1600, 0.7); v.g = SND.g(0); v.air = SND.f('lowpass', 3000, 0.5); v.p = SND.pan(0); }); v.n = 5;
     v.o.connect(v.lp); v.lp.connect(v.g); v.g.connect(v.air); v.air.connect(v.p); v.p.connect(this.bus); v.o.start(); this.sv = v; this.count('siren'); },
   sirenTick(dt) { const v = this.sv; if (!v) return; const t = this.t; v.T += dt; v.x += v.vx * dt; v.z += v.vz * dt;
+    if (v.shared) { v.R = this.R(v.x, v.z, 30, 900, v.vx, v.vz); SND.sirenSet(v, 'amb', v.x, v.z, v.vx, v.vz, { k: Math.max(0, Math.min(1, v.T / 2, (v.dur - v.T) / 2)) }); if (v.T > v.dur) this.sv = null; return; }
     const R = this.R(v.x, v.z, 30, 900, v.vx, v.vz), hi = Math.floor(v.T / 0.65) % 2 === 0, f = (hi ? 960 : 770) * R.dop; v.R = R;
     v.o.frequency.setValueAtTime(f, t); v.air.frequency.setTargetAtTime(Math.min(3000, R.lp), t, 0.2); v.p.pan && v.p.pan.setTargetAtTime(R.pan, t, 0.1);
     const fade = Math.min(1, v.T / 2, (v.dur - v.T) / 2); v.g.gain.setTargetAtTime(Math.max(0, fade) * Math.max(0.12, R.a) * 0.03, t, 0.1);
@@ -21209,7 +21281,7 @@ function wcHoleMat(H) {
 function wcBox(A, x0, x1, y0, y1, z0, z1, col, open) {
   const P = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
   const F = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [3, 7, 6, 2], [0, 4, 7, 3], [1, 2, 6, 5]]; const sh = [0.75, 1, 0.6, 1.08, 0.85, 0.85];
-  F.forEach((f, k) => { if (open && k === 1) return; const c = _wcC.setHex(col).multiplyScalar(sh[k]);
+  F.forEach((f, k) => { if (open && k === 1 || open === 2 && k === 0) return; const c = _wcC.setHex(col).multiplyScalar(sh[k]);
     for (const i of [f[0], f[1], f[2], f[0], f[2], f[3]]) { A.p.push(...P[i]); A.c.push(c.r, c.g, c.b); } });
 }
 /* ==== 本当の穴 (ユーザー「物理的に穴空いてほしい」): 当たった壁の三角形を穴の形で切り取る ====
@@ -21222,18 +21294,31 @@ function wcBox(A, x0, x1, y0, y1, z0, z1, col, open) {
 const _wcRc = new THREE.Raycaster(); _wcRc.firstHitOnly = true;
 const _wcMi = new THREE.Matrix4(), _wcO = new THREE.Vector3(), _wcNl = new THREE.Vector3(), _wcUl = new THREE.Vector3(), _wcVl = new THREE.Vector3(), _wcBx = new THREE.Box3(), _wcSp = new THREE.Sphere(), _wcV3 = new THREE.Vector3(), _wcV4 = new THREE.Vector3(), _wcV5 = new THREE.Vector3();
 function wcRadAt(R, a) { const f = (a / 6.2831853 + 0.5) * 16; let i0 = Math.floor(f); const t = f - i0; i0 = ((i0 % 16) + 16) % 16; return R[i0] * (1 - t) + R[(i0 + 1) % 16] * t; }
-function wcIn(H, x, y) {   /* 穴の中か (x = 壁ぞい、y = 上。穴の真ん中から) */
-  if (H.door && y < 0) { if (y < H.yb - 3) return false; return Math.abs(x) < (x > 0 ? H.wr : H.wl) + 0.1 * Math.sin(y * 6.1 + H.sd); }
-  const r = wcRadAt(H.R, Math.atan2(y, x)); return x * x + y * y < r * r;
+function wcInB(b, yb, x, y) {   /* 1つの形 b の中か (x = 壁ぞい、y = 上。b の真ん中から。yb = 地面の高さ) */
+  if (b.door && y < 0) { if (y < yb - 3) return false; return Math.abs(x) < (x > 0 ? b.wr : b.wl) + 0.1 * Math.sin(y * 6.1 + b.sd); }
+  const r = wcRadAt(b.R, Math.atan2(y, x)); return x * x + y * y < r * r;
 }
-function wcOutline(H) {   /* 穴のふちの線 (門の形は右下 → 上 → 左下、丸い穴は閉じた輪) */
-  const P = [], R = H.R, ar = k => (k / 16 - 0.5) * 6.2831853;
-  if (!H.door) { for (let k = 0; k <= 16; k++) P.push([Math.cos(ar(k)) * R[k % 16], Math.sin(ar(k)) * R[k % 16]]); return P; }
-  for (let y = H.yb; y < 0; y += 0.4) P.push([H.wr + 0.1 * Math.sin(y * 6.1 + H.sd), y]);
+function wcIn(H, x, y) { for (const b of H.B) if (wcInB(b, H.yb - b.y, x - b.x, y - b.y)) return true; return false; }   /* 開いた所 (どれかの形) の中か。x, y は H.O から */
+function wcOutB(b, yb) {   /* 1つの形のふちの線 (門の形は右下 → 上 → 左下、丸は閉じた輪) */
+  const P = [], R = b.R, ar = k => (k / 16 - 0.5) * 6.2831853;
+  if (!b.door) { for (let k = 0; k <= 16; k++) P.push([Math.cos(ar(k)) * R[k % 16], Math.sin(ar(k)) * R[k % 16]]); return P; }
+  for (let y = yb; y < 0; y += 0.4) P.push([b.wr + 0.1 * Math.sin(y * 6.1 + b.sd), y]);
   for (let k = 8; k <= 16; k++) P.push([Math.cos(ar(k)) * R[k % 16], Math.sin(ar(k)) * R[k % 16]]);
-  for (let y = -0.4; y >= H.yb - 0.01; y -= 0.4) P.push([-(H.wl + 0.1 * Math.sin(y * 6.1 + H.sd)), y]);
+  for (let y = -0.4; y >= yb - 0.01; y -= 0.4) P.push([-(b.wl + 0.1 * Math.sin(y * 6.1 + b.sd)), y]);
   return P;
 }
+/* 開いた所の外周: 形ごとのふちを 0.2m ずつに切り、ほかの形の中に入る所を捨てる ([[x0, y0], [x1, y1]] の並び、H.O から) */
+function wcEdges(H) {
+  const E = []; for (const b of H.B) { const P = wcOutB(b, H.yb - b.y);
+    for (let k = 0; k + 1 < P.length; k++) { const x0 = P[k][0] + b.x, y0 = P[k][1] + b.y, x1 = P[k + 1][0] + b.x, y1 = P[k + 1][1] + b.y, n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.2));
+      for (let j = 0; j < n; j++) { const a = [x0 + (x1 - x0) * j / n, y0 + (y1 - y0) * j / n], c = [x0 + (x1 - x0) * (j + 1) / n, y0 + (y1 - y0) * (j + 1) / n], mx = (a[0] + c[0]) / 2, my = (a[1] + c[1]) / 2;
+        if (H.B.some(o => o !== b && wcInB(o, H.yb - o.y, mx - o.x, my - o.y))) continue; E.push([a, c]); } } }
+  return E;
+}
+function wcBlob(r) { const R = []; for (let k = 0; k < 16; k++) R.push(r * wcRnd(0.72, 1.12)); return { x: 0, y: 0, R, r, door: false, sd: wcRnd(0, 6), wr: R[8], wl: R[0] }; }
+/* 門の形: 下を地面まで抜き、上半分を横 hw・上 top (真ん中から) の楕円より小さくしない */
+function wcBlobDoor(b, hw, top) { b.door = true; for (let k = 0; k < 16; k++) { const a = (k / 16 - 0.5) * 6.2831853, sn = Math.sin(a), c = Math.cos(a); if (sn < -0.05) continue; const e = 1 / Math.sqrt((c / hw) ** 2 + (Math.max(0, sn) / top) ** 2); if (b.R[k] < e) b.R[k] = e * wcRnd(1, 1.12); } b.wr = b.R[8]; b.wl = b.R[0]; }
+function wcBounds(H) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const b of H.B) { const rm = Math.max(...b.R) * 1.13 + 0.15; x0 = Math.min(x0, b.x - Math.max(rm, b.wl + 0.3)); x1 = Math.max(x1, b.x + Math.max(rm, b.wr + 0.3)); y1 = Math.max(y1, b.y + rm); y0 = Math.min(y0, b.door ? H.yb - 3 : b.y - rm); } H.bx0 = x0; H.bx1 = x1; H.by0 = y0; H.by1 = y1; }
 /* 近くの当たりの Mesh (球が rad の中にかかる物) */
 function wcNear(p, rad) { const L = []; for (const o of colliders) { if (!o.isMesh) continue; const g = o.geometry; if (!g || !g.attributes.position) continue; if (!g.boundingSphere) g.computeBoundingSphere(); _wcSp.copy(g.boundingSphere).applyMatrix4(o.matrixWorld); if (_wcSp.center.distanceTo(p) < _wcSp.radius + rad) L.push(o); } return L; }
 /* 三角形 A,B,C ([x, y, 重み a, b, c]) を穴で割る。残す三角形を out に入れ、何か捨てたら 1 */
@@ -21250,7 +21335,7 @@ function wcSplit(H, A, B, C, out, d) {
   if (lbc >= lca) { const M = m(B, C); return wcSplit(H, A, B, M, out, d + 1) | wcSplit(H, A, M, C, out, d + 1); }
   const M = m(C, A); return wcSplit(H, A, B, M, out, d + 1) | wcSplit(H, M, B, C, out, d + 1);
 }
-const WC_GET = ['getX', 'getY', 'getZ', 'getW'], WC_SET = ['setX', 'setY', 'setZ', 'setW'];
+const WC_ZR = [[-1.6, 0.35]], WC_GET = ['getX', 'getY', 'getZ', 'getW'], WC_SET = ['setX', 'setY', 'setZ', 'setW'];
 function wcCutMesh(m, H, rec) {
   const g = m.geometry, I = g.index, Pa = g.attributes.position; if (!I || !Pa || Pa.isInterleavedBufferAttribute || !I.array.length) { WC.cdbgR = 'noidx'; return 0; }
   for (const a of Object.values(g.attributes)) { const arr = a.isInterleavedBufferAttribute ? a.data.array : a.array; if (!arr || !arr.length) { WC.cdbgR = 'freed'; return 0; } }   /* スマホで手放した配列 */
@@ -21258,14 +21343,15 @@ function wcCutMesh(m, H, rec) {
   const O = _wcO.copy(H.O).applyMatrix4(_wcMi), N = _wcNl.copy(H.N).transformDirection(_wcMi), U = _wcUl.copy(H.U).transformDirection(_wcMi), V = _wcVl.set(0, 1, 0).transformDirection(_wcMi);
   const ia = I.array, pa = Pa.array, cand = [];
   if (g.boundsTree) {   /* 穴の箱 (局所の座標の AABB) にかかる三角形だけ */
-    _wcBx.makeEmpty(); for (const sx of [H.bx0, H.bx1]) for (const sy of [H.by0, H.by1]) for (const sz of [-1.7, 0.4]) _wcBx.expandByPoint(_wcV3.copy(O).addScaledVector(U, sx).addScaledVector(V, sy).addScaledVector(N, sz));
+    const zr = H.zr || [[-1.6, 0.35]], zA = Math.min(...zr.map(q => q[0])) - 0.1, zB = Math.max(...zr.map(q => q[1])) + 0.05;
+    _wcBx.makeEmpty(); for (const sx of [H.bx0, H.bx1]) for (const sy of [H.by0, H.by1]) for (const sz of [zA, zB]) _wcBx.expandByPoint(_wcV3.copy(O).addScaledVector(U, sx).addScaledVector(V, sy).addScaledVector(N, sz));
     g.boundsTree.shapecast({ intersectsBounds: b => b.intersectsBox(_wcBx), intersectsTriangle: (t, i) => { cand.push(i); return false; } });
   } else for (let i = 0; i < I.count / 3; i++) cand.push(i);
   const tri = [], sv = [], kA = [], kW = [], kM = [], G = Array.isArray(m.material) && g.groups.length ? g.groups : null;   /* 材質が複数 (箱の建物・ひさし) は面の組ごと */
   for (const t of cand) {
     const a = ia[t * 3], b = ia[t * 3 + 1], c = ia[t * 3 + 2]; if (a === b && b === c) continue;
     const q = [a, b, c].map(v => { const x = pa[v * 3] - O.x, y = pa[v * 3 + 1] - O.y, z = pa[v * 3 + 2] - O.z; return [x * U.x + y * U.y + z * U.z, x * V.x + y * V.y + z * V.z, x * N.x + y * N.y + z * N.z]; });
-    if (q[0][2] > 0.35 || q[1][2] > 0.35 || q[2][2] > 0.35 || q[0][2] < -1.6 || q[1][2] < -1.6 || q[2][2] < -1.6) continue;   /* 壁の面と、その 1.6m 奥までの平行な面 (二重の外壁・ガラスの奥の壁) */
+    if (!(H.zr || WC_ZR).some(([za, zb]) => q[0][2] >= za && q[0][2] <= zb && q[1][2] >= za && q[1][2] <= zb && q[2][2] >= za && q[2][2] <= zb)) continue;   /* 壁の面とその 1.6m 奥までの平行な面 (二重の外壁・ガラスの奥の壁)。向こうまで抜く時は奥の壁も (H.zr) */
     const e1x = q[1][0] - q[0][0], e1y = q[1][1] - q[0][1], e1z = q[1][2] - q[0][2], e2x = q[2][0] - q[0][0], e2y = q[2][1] - q[0][1], e2z = q[2][2] - q[0][2];
     const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x, cl = Math.hypot(cx, cy, cz); if (cl < 1e-6 || Math.abs(cz) / cl < 0.85) continue;   /* 壁と同じ向きの面だけ */
     const out = []; if (!wcSplit(H, [q[0][0], q[0][1], 1, 0, 0], [q[1][0], q[1][1], 0, 1, 0], [q[2][0], q[2][1], 0, 0, 1], out, 0)) continue;
@@ -21292,7 +21378,7 @@ function wcCutMesh(m, H, rec) {
 }
 function wcCut(H) {
   const rec = { ix: [], pt: [], dep: [], H }; let n = 0;
-  const L = wcNear(H.O, Math.max(H.bx1, -H.bx0, H.by1, -H.by0) + 0.5);
+  const L = wcNear(H.O, Math.max(H.bx1, -H.bx0, H.by1, -H.by0) + 0.5 + (H.through ? H.D + 1 : 0));
   const dbg = WC.cdbg = { L: L.length, why: [] };
   for (const m of L) { const ms = [].concat(m.material); if (m.userData.wcRoom || m.userData.noHit || !ms.length || ms.some(q => !q || q.visible === false)) { dbg.why.push('skip'); continue; } const k = wcCutMesh(m, H, rec); dbg.why.push(k + '/' + (WC.cdbgR || '')); WC.cdbgR = ''; n += k; }
   if (!n) return null; WC.nearL = null; return rec;
@@ -21306,10 +21392,11 @@ function wcUncut(rec) {
 }
 /* 部屋の奥と横の見えない当たりの板。横の板が同じ壁の別の穴の入口にかかる時は作らない (並んだ穴の間を車が通れるように) */
 function wcRoomCol(H) {
-  const R = H.cut; if (!R || R.done) return; const y0 = H.yb - 0.5, y1 = H.y1, D = H.D, cp = [], Q = [[-H.exL, -D, H.exR, -D]];
+  const R = H.cut; if (!R || R.done) return; const y0 = H.yb - 0.5, y1 = H.y1, D = H.D, cp = [], Q = H.through ? [] : [[-H.exL, -D, H.exR, -D]];
   const open = x => { const px = H.O.x + H.U.x * x, pz = H.O.z + H.U.z * x; for (const G of WC.holes) { if (G === H || !G.cut || G.gone || G.N.dot(H.N) < 0.9 || Math.abs((G.O.x - H.O.x) * H.N.x + (G.O.z - H.O.z) * H.N.z) > 1.6) continue;
-      const gx = (px - G.O.x) * G.U.x + (pz - G.O.z) * G.U.z; if (gx > -(G.door ? G.wl : Math.max(...G.R)) - 0.3 && gx < (G.door ? G.wr : Math.max(...G.R)) + 0.3) return true; } return false; };
-  if (!open(-H.exL)) Q.push([-H.exL, -0.05, -H.exL, -D]); if (!open(H.exR)) Q.push([H.exR, -D, H.exR, -0.05]);
+      const gx = (px - G.O.x) * G.U.x + (pz - G.O.z) * G.U.z; if (gx > G.bx0 && gx < G.bx1) return true; } return false; };
+  if (H.through) Q.push([H.tx0, -0.05, H.tx0, -D - 0.6], [H.tx1, -D - 0.6, H.tx1, -0.05]);   /* 向こうまで抜けた: 開いた所の幅の通り道 (見た目のトンネルの壁と同じ所) */
+  else { if (!open(-H.exL)) Q.push([-H.exL, -0.05, -H.exL, -D]); if (!open(H.exR)) Q.push([H.exR, -D, H.exR, -0.05]); }
   for (const [ax, az, bx, bz] of Q) cp.push(ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y0, az, bx, y1, bz, ax, y1, az);
   const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3)); cg.computeBoundingSphere();
   if (R.room) { R.room.geometry.dispose(); R.room.geometry = cg; return; }
@@ -21322,14 +21409,14 @@ function wcHoleDrop(H) {   /* 穴を消す (中身・切った壁・当たりの
 }
 /* 穴の奥・横の壁までの長さ (建物の殻を内側から見るので、少しの間だけ材質を両面にして光線を当てる) */
 function wcRoomFit(H, ext) {
-  const L = wcNear(H.O, 14).filter(o => !o.userData.wcRoom && !o.userData.noHit && [].concat(o.material).every(q => q && q.visible !== false)), sd = new Map();
+  const L = wcNear(H.O, 32).filter(o => !o.userData.wcRoom && !o.userData.noHit && [].concat(o.material).every(q => q && q.visible !== false)), sd = new Map();
   for (const o of L) for (const q of [].concat(o.material)) if (!sd.has(q)) { sd.set(q, q.side); q.side = THREE.DoubleSide; }
   const ray = (o, d, far) => { _wcRc.set(o, d); _wcRc.far = far; const h = _wcRc.intersectObjects(L, false)[0]; return h ? h.distance : far; };
   try {
     const c = _wcV4.copy(H.O).addScaledVector(H.N, -0.35); c.y = Math.max(c.y, H.gy + 1.0);
-    H.D = Math.max(1.4, Math.min(9, ray(c, _wcV5.copy(H.N).negate(), 9.5) + 0.35 - 0.12));
+    H.D = Math.max(1.4, Math.min(30, ray(c, _wcV5.copy(H.N).negate(), 30) + 0.35 - 0.12));   /* 建物の裏の壁まで (向こうまで抜けるか決める) */
     c.copy(H.O).addScaledVector(H.N, -Math.min(1.0, H.D * 0.5)); c.y = Math.max(c.y, H.gy + 1.0);
-    H.exR = Math.max(H.wr || 1, ray(c, _wcV5.copy(H.U), ext) - 0.1); H.exL = Math.max(H.wl || 1, ray(c, _wcV5.copy(H.U).negate(), ext) - 0.1);
+    H.exR = Math.max(H.bx1 - 0.3, ray(c, _wcV5.copy(H.U), ext) - 0.1); H.exL = Math.max(-H.bx0 - 0.3, ray(c, _wcV5.copy(H.U).negate(), ext) - 0.1);
   } finally { for (const [m, s] of sd) m.side = s; }
 }
 /* 跡の板が壁からはみ出さないか: 角・辺の中・真ん中 (輪の跡は真ん中以外) で壁の面に光線を当て、どこかが壁から外れたら縮める (0.72・0.5 倍)。だめなら貼らない */
@@ -21352,59 +21439,75 @@ function wcRefit(st) {
     const s = wcFit(p, n, u, _wcS.x, _wcS.y, M === rim); if (s === 1) continue;
     M.im.setMatrixAt(i, s ? _wcM.compose(_wcV, _wcQ, _wcS.multiplyScalar(s).setZ(1)) : _wcM.makeScale(0, 0, 0)); M.im.instanceMatrix.needsUpdate = true; }
 }
-function wcHole(p, n, u, gy, r, col, kind, sp, fall, hTop) {
-  const R = []; for (let k = 0; k < 16; k++) R.push(r * wcRnd(0.72, 1.12));
-  const O = p.clone(); const H = { O, N: n.clone(), U: u.clone(), R, r, kind };
-  const A = { p: [], c: [] }, ext = r * 1.25 + 0.4, yb = gy + 0.12 - O.y;   /* 中の床は地面の少し上 */
-  { const rm = Math.max(...R); H.gy = gy; H.yb = gy - O.y; H.res = wcMob() ? 0.3 : 0.2; H.sd = wcRnd(0, 6); H.wr = R[8]; H.wl = R[0]; H.door = O.y - gy < r * 0.95 + 0.6;   /* 下が地面に近い穴は地面まで抜く (車で入れる) */
-    if (H.door) { const vs = wcVehSize(), hw = Math.max(WC.doorW || 0, vs.hw + 1.05), top = Math.max(r, vs.h + 0.6 - (O.y - gy));   /* 門の形は当てた車が余裕を持って通れる幅 (半分 = 車の半分の幅 + 1.05m、バスで 4.6m) と高さ (車の高さ + 0.6m) 以上に: 上半分を楕円 (横 hw・上 top) より小さくしない */
-      for (let k = 0; k < 16; k++) { const a = (k / 16 - 0.5) * 6.2831853, s = Math.sin(a), c = Math.cos(a); if (s < -0.05) continue; const e = 1 / Math.sqrt((c / hw) ** 2 + (Math.max(0, s) / top) ** 2); if (R[k] < e) R[k] = e * wcRnd(1, 1.12); }
-      H.wr = R[8]; H.wl = R[0]; }
-    H.bx1 = Math.max(rm * 1.13 + 0.15, H.wr + 0.3); H.bx0 = -Math.max(rm * 1.13 + 0.15, H.wl + 0.3); H.by1 = rm * 1.13 + 0.15; H.by0 = H.door ? H.yb - 3 : -H.by1;
-    H.cut = WC.noCut ? null : wcCut(H); if (!H.cut) H.door = false; else wcRoomFit(H, ext); }
-  const D = H.cut ? H.D : 2.6;
-  const wallC = col.getHex(), dark = kind === 'wood' ? 0x5a4a3a : kind === 'shop' ? 0x6e6a64 : 0x55524c;
-  wcBox(A, -ext, ext, Math.max(yb, -ext), ext, -D, -0.01, dark, true);   /* 中の部屋 (手前は開いた箱) */
-  if (kind !== 'wood') { const slabY = Math.min(ext - 0.25, gy + 3.15 - O.y); if (slabY > -ext + 0.3) wcBox(A, -ext, ext, slabY, slabY + 0.25, -D, -0.02, 0x8d8a83);   /* 上の階の床の端 (コンクリートの板) */
-    if (Math.max(yb, -ext) > -ext) wcBox(A, -ext, ext, Math.max(yb, -ext), Math.max(yb, -ext) + 0.06, -D, -0.02, kind === 'shop' ? 0xb8b2a6 : 0x7a776f);
-    const s2 = gy + 6.3 - O.y; if (s2 < ext - 0.25 && s2 > -ext + 0.3) wcBox(A, -ext, ext, s2, s2 + 0.25, -D, -0.02, 0x8d8a83);   /* 大きい穴: 2つ上の階の床の板も見える */
-    for (const sy of [gy + 3.15 - O.y, s2]) if (sy < ext - 0.25 && sy > -ext + 0.3 && r > 1.8) for (let k = 0; k < 3; k++) { const x = wcRnd(-r * 0.7, r * 0.5), w = wcRnd(0.4, 0.9); wcBox(A, x, x + w, sy - wcRnd(0.05, 0.2), sy + 0.22, -0.05, wcRnd(0.1, 0.35), 0x8d8a83); } }   /* 床の板の割れて出た端 */
-  if (r > 1.8) { const fy = Math.max(yb, -ext); for (let k = 0; k < 5; k++) { const x = wcRnd(-r * 0.8, r * 0.6), w = wcRnd(0.3, 0.8), h = wcRnd(0.15, 0.5); wcBox(A, x, x + w, fy, fy + h, wcRnd(-1.6, -0.6), wcRnd(-0.5, 0.1), k % 2 ? wallC : 0x8e8a82); } }   /* 床に崩れた壁のがれき */
-  if (fall) {   /* 低い建物の前が崩れた: 屋根の板が奥から手前の床へ斜めに落ちている + がれきの山 */
-    const yt = Math.min(ext, (hTop || 3.5) + gy - O.y), y0 = Math.max(yb, -ext) + 0.35, th = 0.18, c1 = _wcC.setHex(0x6c6862), cs = [];
-    const q = [[-ext * 0.9, yt - 0.3, -D + 0.1], [ext * 0.9, yt - 0.15, -D + 0.1], [ext * 0.8, y0 + 0.4, -0.5], [-ext * 0.85, y0, -0.35]];
-    for (const dy of [0, -th]) { const c = c1.clone().multiplyScalar(dy ? 0.75 : 1); for (const i of [0, 1, 2, 0, 2, 3]) { A.p.push(q[i][0], q[i][1] + dy, q[i][2]); A.c.push(c.r, c.g, c.b); } }
-    for (let k = 0; k < 7; k++) { const x = wcRnd(-ext, ext - 0.6), w = wcRnd(0.4, 1.1); wcBox(A, x, x + w, Math.max(yb, -ext), Math.max(yb, -ext) + wcRnd(0.3, 0.9), wcRnd(-1.2, -0.3), wcRnd(0, 0.6), [wallC, 0x8e8a82, 0x6a5038][k % 3]); }
-    for (let k = 0; k < 3; k++) { const x = wcRnd(-ext, ext); wcBox(A, x - 0.06, x + 0.06, Math.max(yb, -ext), yt - wcRnd(0.4, 1.4), -D + wcRnd(0.3, 1.5), -D + wcRnd(0.45, 1.65), 0x9a968e); } }   /* 折れて残った柱 */
-  if (kind === 'rc' || kind === 'shop') { const cx = (Math.random() < 0.5 ? -1 : 1) * r * wcRnd(0.35, 0.7); wcBox(A, cx - 0.3, cx + 0.3, -ext, ext, -0.95, -0.3, 0x9a968e); }   /* 柱 */
-  if (kind === 'shop') for (let k = 0; k < 3; k++) { const x = wcRnd(-ext, ext - 0.8); wcBox(A, x, x + 0.8, Math.max(yb, -ext), Math.max(yb, -ext) + wcRnd(0.8, 1.5), -D + 0.1, -D + 0.6, [0xd8d2c4, 0x9a6a3a, 0xe0e0dc][k]); }   /* 棚 */
-  else for (let k = 0; k < 2; k++) { const x = wcRnd(-ext, ext - 1); wcBox(A, x, x + wcRnd(0.6, 1.2), Math.max(yb, -ext), Math.max(yb, -ext) + wcRnd(0.4, 0.9), -D + wcRnd(0.2, 1.2), -D + wcRnd(1.4, 2.2), [0x6a5038, 0x5a5a5e, 0x7a6a58][k]); }   /* 机・箱 */
-  /* 壁の切り口 (厚み)・ふちの割れた塊 */
-  const T = (kind === 'wood' ? 0.14 : 0.24) * (H.cut ? 1.3 : 1), cutC = kind === 'wood' ? 0xd8d2c6 : 0x9c988f, OL = wcOutline(H);
-  for (let k = 0; k + 1 < OL.length; k++) { const p0 = OL[k], p1 = OL[k + 1], c = _wcC.setHex(cutC).multiplyScalar(wcRnd(0.8, 1.05));
-    for (const q of [[p0, 0], [p1, 0], [p1, -T], [p0, 0], [p1, -T], [p0, -T]]) { A.p.push(q[0][0], q[0][1], q[1]); A.c.push(c.r, c.g, c.b); }
-    if (H.cut) { const dx = p1[0] - p0[0], dy = p1[1] - p0[1], l = Math.hypot(dx, dy) || 1, nx = dy / l, ny = -dx / l, w0 = wcRnd(0.08, 0.26), w1 = wcRnd(0.08, 0.26), c2 = _wcC.setHex(cutC).multiplyScalar(wcRnd(0.78, 0.95));   /* 切り口のまわりの割れた面 (切った壁のぎざぎざを隠す) */
-      const q4 = [[p0[0], p0[1]], [p1[0], p1[1]], [p1[0] + nx * w1, p1[1] + ny * w1], [p0[0] + nx * w0, p0[1] + ny * w0]]; for (const i of [0, 1, 2, 0, 2, 3]) { A.p.push(q4[i][0], q4[i][1], 0.012); A.c.push(c2.r, c2.g, c2.b); } }
-    const rr = wcRnd(0.92, 1.05), s = wcRnd(0.08, 0.22), x = p0[0] * rr, y = p0[1] * (p0[1] < 0 && H.door ? 1 : rr); wcBox(A, x - s, x + s, y - s * 0.8, y + s * 0.8, -T * 0.8, wcRnd(0.01, 0.07), Math.random() < 0.5 ? wallC : cutC); }
-  if (kind === 'wood') {   /* 木造: 柱・間柱 (折れて途中まで)・黄色い断熱材 */
-    for (let x = -r; x < r; x += 0.45) { const top = Math.random() < 0.5, l = wcRnd(0.2, 0.8) * r; if (top) wcBox(A, x, x + 0.1, r - l, ext, -0.13, -0.03, 0xa8865a); else wcBox(A, x, x + 0.1, -ext, -r + l, -0.13, -0.03, 0xa8865a);
-      if (Math.random() < 0.7) { const y = wcRnd(-r, r * 0.4); wcBox(A, x + 0.12, x + 0.43, y, y + wcRnd(0.3, 0.8), -0.12, -0.05, 0xd8c070); } }
-    for (let k = 0; k < 4; k++) { const a = wcRnd(0, 6.28), rr = r * wcRnd(0.85, 1), q = wcRnd(0.05, 0.1); wcBox(A, Math.cos(a) * rr - q, Math.cos(a) * rr + q, Math.sin(a) * rr - q, Math.sin(a) * rr + q, -0.08, 0.04, 0xd8c070); } }
-  else if (kind === 'rc') {   /* 鉄筋: ふちから穴の中へ出て、少し外へ曲がる */
-    for (let k = 0; k < 9; k++) { const hz = k < 5, s = wcRnd(-0.85, 0.85) * r, L = wcRnd(0.3, 0.75) * r, side = Math.random() < 0.5 ? -1 : 1, e = Math.sqrt(Math.max(0, r * r - s * s)) * side;
-      for (let q = 0; q < 4; q++) { const t0 = q / 4, t1 = (q + 1) / 4, z0 = -0.1 + t0 * t0 * 0.35, z1 = -0.1 + t1 * t1 * 0.35, a0 = e - side * L * t0, a1 = e - side * L * t1, w = 0.018;
-        if (hz) wcBox(A, Math.min(a0, a1), Math.max(a0, a1), s - w, s + w, Math.min(z0, z1) - w, Math.max(z0, z1) + w, 0x5c3f2c); else wcBox(A, s - w, s + w, Math.min(a0, a1), Math.max(a0, a1), Math.min(z0, z1) - w, Math.max(z0, z1) + w, 0x5c3f2c); } }
-    for (let k = 0; k < 3; k++) { const a = wcRnd(0, 6.28), rr = r * wcRnd(0.8, 1); wcBox(A, Math.cos(a) * rr - 0.2, Math.cos(a) * rr + 0.2, Math.sin(a) * rr - 0.12, Math.sin(a) * rr + 0.12, -0.2, -0.05, 0xd8c060); } }   /* 断熱材 (切り口から見える) */
-  else { for (let k = 0; k < 12; k++) { const a = wcRnd(0, 6.28), rr = r * wcRnd(0.85, 1.02), s = wcRnd(0.05, 0.16); wcBox(A, Math.cos(a) * rr - s, Math.cos(a) * rr + s, Math.sin(a) * rr - s, Math.sin(a) * rr + s, -0.03, 0.02, 0xbfd6e0); } }   /* ガラスのふちの残り */
+function wcHole(p, n, u, gy, r, col, kind, sp, fall, hTop, o) {
+  o = o || {}; const O = p.clone(), vs = wcVehSize(), b0 = wcBlob(r);
+  const H = { O, N: n.clone(), U: u.clone(), B: [b0], r, kind, gy, yb: gy - O.y, res: wcMob() ? 0.3 : 0.2 };
+  if (o.door || O.y - gy < r * 0.95 + 0.6) wcBlobDoor(b0, o.hw || Math.max(WC.doorW || 0, vs.hw + 1.05), Math.max(r, (o.top || vs.h + 0.6) - (O.y - gy)));   /* 下が地面に近い穴は地面まで抜く (車で入れる)。幅・高さは当てた車が通れる大きさ以上 */
+  for (const m of o.more || []) { const b = wcBlob(m.r); b.x = (m.p.x - O.x) * u.x + (m.p.z - O.z) * u.z; b.y = m.p.y - O.y; H.B.push(b); }   /* 大きく壊れた時の上の角の崩れ */
+  H.R = b0.R; H.sd = b0.sd; H.wr = b0.wr; H.wl = b0.wl;   /* シェーダーの穴 (切れない時) は最初の形だけ */
+  let through = !!o.through; wcBounds(H);
+  /* 同じ壁の近くの穴 (重なる・1m より近い) は、前の切り口を戻して、合わせた形で 1つの開いた所に切り直す (切った切れ端をさらに切らない) */
+  if (!WC.noCut) for (const G of WC.holes.slice()) { if (!G.cut || G.gone || !G.B || G.N.dot(H.N) < 0.95 || Math.abs((G.O.x - O.x) * n.x + (G.O.z - O.z) * n.z) > 0.8) continue;
+    const dx = (G.O.x - O.x) * u.x + (G.O.z - O.z) * u.z, dy = G.O.y - O.y;
+    if (dx + G.bx0 > H.bx1 + 1.0 || dx + G.bx1 < H.bx0 - 1.0 || dy + G.by0 > H.by1 + 0.8 || dy + G.by1 < H.by0 - 0.8) continue;
+    for (const b of G.B) H.B.push({ ...b, x: b.x + dx, y: b.y + dy }); through = through || !!G.through; H.nb = (H.nb || 0) + (G.nb || 1); wcHoleDrop(G); WC.n.merge = (WC.n.merge || 0) + 1; wcBounds(H); }
+  if (H.B.length > 14) H.B.splice(1, H.B.length - 14);   /* 形が多すぎる時は古い物から (重くしない) */
+  H.door = H.B.some(b => b.door); wcBounds(H);
+  const ext = Math.max(H.bx1, -H.bx0) + 0.6;
+  if (!WC.noCut) { wcRoomFit(H, ext); H.through = through && H.door && H.D < 28; if (!H.through) H.D = Math.min(9, H.D);
+    H.zr = H.through ? [[-1.6, 0.35], [-H.D - 1.0, -H.D + 1.2]] : null; H.cut = wcCut(H); }
+  if (!H.cut) { H.B = [b0]; b0.door = false; H.door = false; H.through = false; H.zr = null; wcBounds(H); }   /* 切れない (スマホで形の配列を手放した Mesh): 今までのシェーダーの穴 */
+  const th = !!H.through, D = H.cut ? H.D : 2.6, cutM = !!H.cut;
+  const X0 = cutM ? Math.max(-H.exL, H.bx0 - 0.1) : H.bx0, X1 = cutM ? Math.min(H.exR, H.bx1 + 0.1) : H.bx1, F = H.door ? H.yb + 0.12 : H.by0 - 0.1, Yt = H.by1 + 0.15;   /* 中の部屋の範囲 (H.O から) */
+  let dl = 1e9, dr = -1e9, dTop = -1e9; for (const b of H.B) if (b.door) { dl = Math.min(dl, b.x - b.wl); dr = Math.max(dr, b.x + b.wr); dTop = Math.max(dTop, b.y + Math.max(...b.R) * 0.9); }   /* 車の通れる所 */
+  H.tx0 = X0; H.tx1 = X1;
+  const A = { p: [], c: [] }, wallC = col.getHex(), dark = kind === 'wood' ? 0x5a4a3a : kind === 'shop' ? 0x6e6a64 : 0x55524c, rW = Math.min(3, (X1 - X0) / 2);
+  wcBox(A, X0, X1, F, Yt, -D, -0.01, dark, th ? 2 : true);   /* 中の部屋 (手前は開いた箱。向こうまで抜けた時は奥も開いたトンネル) */
+  const side = () => { const L = []; if (H.door) { if (dl - X0 > 0.5) L.push([X0, dl - 0.15]); if (X1 - dr > 0.5) L.push([dr + 0.15, X1]); } else L.push([X0, X1]); return L.length ? L[Math.random() * L.length | 0] : null; };   /* 通り道をふさがない所 */
+  if (kind !== 'wood') { for (const sy of [gy + 3.15 - O.y, gy + 6.3 - O.y]) if (sy < Yt - 0.25 && sy > F + 0.3 && !(H.door && sy < dTop)) { wcBox(A, X0, X1, sy, sy + 0.25, -D, -0.02, 0x8d8a83);   /* 上の階の床の板 (通り道より上だけ) */
+      if (rW > 1.8) for (let k = 0; k < 3; k++) { const x = wcRnd(X0 + 0.3, X1 - 1), w = wcRnd(0.4, 0.9); wcBox(A, x, x + w, sy - wcRnd(0.05, 0.2), sy + 0.22, -0.05, wcRnd(0.1, 0.35), 0x8d8a83); } }   /* 床の板の割れて出た端 */
+    if (!th) wcBox(A, X0, X1, F, F + 0.06, -D, -0.02, kind === 'shop' ? 0xb8b2a6 : 0x7a776f); }
+  for (let k = 0; k < (rW > 1.8 ? 6 : 3); k++) { const sd = side(); if (!sd) break; const x = wcRnd(sd[0], Math.max(sd[0], sd[1] - 0.5)), w = Math.min(wcRnd(0.3, 0.8), sd[1] - x), h = wcRnd(0.15, 0.6); if (w > 0.1) wcBox(A, x, x + w, F, F + h, wcRnd(-1.8, -0.5), wcRnd(-0.4, 0.1), k % 2 ? wallC : 0x8e8a82); }   /* 床に崩れた壁のがれき (端に寄せる) */
+  if (fall && !th) {   /* 低い建物の前が崩れた: 屋根の板が奥から手前の床へ斜めに落ちている + がれきの山 */
+    const yt = Math.min(Yt, (hTop || 3.5) + gy - O.y), y0 = F + 0.35, tk = 0.18, c1 = _wcC.setHex(0x6c6862);
+    const q = [[X0 * 0.9, yt - 0.3, -D + 0.1], [X1 * 0.9, yt - 0.15, -D + 0.1], [X1 * 0.8, y0 + 0.4, -0.5], [X0 * 0.85, y0, -0.35]];
+    for (const dy of [0, -tk]) { const c = c1.clone().multiplyScalar(dy ? 0.75 : 1); for (const i of [0, 1, 2, 0, 2, 3]) { A.p.push(q[i][0], q[i][1] + dy, q[i][2]); A.c.push(c.r, c.g, c.b); } }
+    for (let k = 0; k < 7; k++) { const x = wcRnd(X0, X1 - 0.6), w = wcRnd(0.4, 1.1); wcBox(A, x, x + w, F, F + wcRnd(0.3, 0.9), wcRnd(-1.2, -0.3), wcRnd(0, 0.6), [wallC, 0x8e8a82, 0x6a5038][k % 3]); } }
+  if ((kind === 'rc' || kind === 'shop') && !th) { const sd = side(); if (sd && sd[1] - sd[0] > 0.7) { const cx = wcRnd(sd[0] + 0.3, sd[1] - 0.3); wcBox(A, cx - 0.3, cx + 0.3, F, Yt, -0.95, -0.3, 0x9a968e); } }   /* 柱 (通り道には立てない) */
+  if (!th) { if (kind === 'shop') for (let k = 0; k < 3; k++) { const x = wcRnd(X0, X1 - 0.8); wcBox(A, x, x + 0.8, F, F + wcRnd(0.8, 1.5), -D + 0.1, -D + 0.6, [0xd8d2c4, 0x9a6a3a, 0xe0e0dc][k]); }   /* 棚 */
+    else for (let k = 0; k < 2; k++) { const x = wcRnd(X0, X1 - 1); wcBox(A, x, x + wcRnd(0.6, 1.2), F, F + wcRnd(0.4, 0.9), -D + wcRnd(0.2, 1.2), -D + wcRnd(1.4, 2.2), [0x6a5038, 0x5a5a5e, 0x7a6a58][k]); } }   /* 机・箱 */
+  /* 壁の切り口 (厚み)・ふちの割れた面と塊。向こうまで抜けた時は裏の壁にも */
+  const T = (kind === 'wood' ? 0.14 : 0.24) * (cutM ? 1.3 : 1), cutC = kind === 'wood' ? 0xd8d2c6 : 0x9c988f, E = wcEdges(H), faces = th ? [[0, -1, 1], [-D, 1, -1]] : [[0, -1, 1]];
+  for (const [p0, p1] of E) { const dx = p1[0] - p0[0], dy = p1[1] - p0[1], l = Math.hypot(dx, dy) || 1; let nx = dy / l, ny = -dx / l; const mx = (p0[0] + p1[0]) / 2, my = (p0[1] + p1[1]) / 2; if (wcIn(H, mx + nx * 0.06, my + ny * 0.06)) { nx = -nx; ny = -ny; }   /* nx, ny: 穴の外 (壁) の向き */
+    for (const [z0, dz, fo] of faces) { const c = _wcC.setHex(cutC).multiplyScalar(wcRnd(0.8, 1.05)), z1 = z0 + dz * T;
+      for (const q of [[p0, z0], [p1, z0], [p1, z1], [p0, z0], [p1, z1], [p0, z1]]) { A.p.push(q[0][0], q[0][1], q[1]); A.c.push(c.r, c.g, c.b); }
+      if (cutM) { const w0 = wcRnd(0.08, 0.26), w1 = wcRnd(0.08, 0.26), c2 = _wcC.setHex(cutC).multiplyScalar(wcRnd(0.78, 0.95)), zf = z0 + fo * 0.012;   /* 切り口のまわりの割れた面 (切った壁のぎざぎざを隠す) */
+        const q4 = [[p0[0], p0[1]], [p1[0], p1[1]], [p1[0] + nx * w1, p1[1] + ny * w1], [p0[0] + nx * w0, p0[1] + ny * w0]]; for (const i of [0, 1, 2, 0, 2, 3]) { A.p.push(q4[i][0], q4[i][1], zf); A.c.push(c2.r, c2.g, c2.b); } } }
+    if (Math.random() < 0.5) { const s2 = wcRnd(0.08, 0.22), x = p0[0] + nx * 0.05, y = p0[1] + ny * 0.05; wcBox(A, x - s2, x + s2, y - s2 * 0.8, y + s2 * 0.8, -T * 0.8, wcRnd(0.01, 0.07), Math.random() < 0.5 ? wallC : cutC); }   /* ふちの割れた塊 */
+    const rr = Math.random(), ix = -nx, iy = -ny, L2 = wcRnd(0.15, 0.55);   /* ふちから穴の中へ出る物 */
+    if (kind === 'wood' && rr < 0.22) { if (Math.abs(iy) > 0.5) wcBox(A, p0[0] - 0.05, p0[0] + 0.05, Math.min(p0[1], p0[1] + iy * L2), Math.max(p0[1], p0[1] + iy * L2), -0.13, -0.03, 0xa8865a); else wcBox(A, Math.min(p0[0], p0[0] + ix * L2), Math.max(p0[0], p0[0] + ix * L2), p0[1] - 0.05, p0[1] + 0.05, -0.13, -0.03, 0xa8865a); }   /* 折れた柱・間柱 */
+    else if (kind === 'wood' && rr < 0.35) wcBox(A, p0[0] - 0.12, p0[0] + 0.12, p0[1] - 0.15, p0[1] + 0.15, -0.1, -0.04, 0xd8c070);   /* 断熱材 */
+    else if (kind === 'rc' && rr < 0.2) for (let q = 0; q < 3; q++) { const t0 = q / 3, t1 = (q + 1) / 3, z0 = -0.1 + t0 * t0 * 0.35, z1 = -0.1 + t1 * t1 * 0.35, w = 0.018, ax = p0[0] + ix * L2 * t0, bx = p0[0] + ix * L2 * t1, ay = p0[1] + iy * L2 * t0, by = p0[1] + iy * L2 * t1;   /* 鉄筋: ふちから穴の中へ出て、少し外へ曲がる */
+      wcBox(A, Math.min(ax, bx) - w, Math.max(ax, bx) + w, Math.min(ay, by) - w, Math.max(ay, by) + w, Math.min(z0, z1) - w, Math.max(z0, z1) + w, 0x5c3f2c); }
+    else if (kind === 'shop' && rr < 0.3) { const s3 = wcRnd(0.05, 0.14); wcBox(A, p0[0] - s3, p0[0] + s3, p0[1] - s3, p0[1] + s3, -0.03, 0.02, 0xbfd6e0); } }   /* ガラスのふちの残り */
   if (hTop) { const yl = gy + hTop - O.y - 0.03; for (let i = 1; i < A.p.length; i += 3) if (A.p[i] > yl) A.p[i] = yl; }   /* 屋根より上には中身を描かない (低い建物で穴の中が空に浮いて見えないように) */
-  if (H.cut) for (let i = 0; i < A.p.length; i += 3) { A.p[i] = Math.min(H.exR, Math.max(-H.exL, A.p[i])); if (A.p[i + 2] < -D) A.p[i + 2] = -D; }   /* 部屋は建物の殻の中だけ (角の近くで横の壁から出ない) */
+  if (cutM) for (let i = 0; i < A.p.length; i += 3) { A.p[i] = Math.min(H.exR, Math.max(-H.exL, A.p[i])); if (A.p[i + 2] < -D - T - 0.05) A.p[i + 2] = -D - T - 0.05; }   /* 部屋は建物の殻の中だけ (角の近くで横の壁から出ない) */
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(A.p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(A.c, 3)); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, H.cut ? WC.inM || (WC.inM = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })) : wcHoleMat(H)); const up = new THREE.Vector3(0, 1, 0); m.quaternion.setFromRotationMatrix(_wcM.makeBasis(u, up, n)); m.position.copy(O); m.receiveShadow = true; m.renderOrder = H.cut ? 0 : 2; m.userData.noHit = 1; scene.add(m); H.mesh = m;
-  if (H.cut) { H.y1 = Math.min(ext, hTop ? gy + hTop - O.y : ext); H.q = m.quaternion.clone(); }
-  WC.holes.push(H); WC.n.hole++; if (H.cut) WC.n.cut = (WC.n.cut || 0) + 1; if (WC.cur) WC.cur.holes.push(H); while (WC.holes.length > WC.MAXHOLE) wcHoleDrop(WC.holes[0]);
-  if (H.cut) for (const G of WC.holes) if (G.cut && !G.gone && G.O.distanceTo(O) < 20) wcRoomCol(G);   /* 並んだ穴: 横の板が隣の穴の入口をふさがないように作り直す */
-  if (!hTop || O.y + r * 1.45 < gy + hTop) wcMark('rim', O, n, u, r * 2.9, r * 2.9, wcRnd(0, 6.28), 0.02);   /* 縁の汚れの板は屋根より上に出る時は貼らない */
+  const m = new THREE.Mesh(g, cutM ? WC.inM || (WC.inM = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })) : wcHoleMat(H)); const up = new THREE.Vector3(0, 1, 0); m.quaternion.setFromRotationMatrix(_wcM.makeBasis(u, up, n)); m.position.copy(O); m.receiveShadow = true; m.renderOrder = cutM ? 0 : 2; m.userData.noHit = 1; scene.add(m); H.mesh = m;
+  if (cutM) { H.y1 = Math.min(Yt + 0.4, hTop ? gy + hTop - O.y : Yt + 0.4); H.q = m.quaternion.clone(); }
+  WC.holes.push(H); WC.n.hole++; if (cutM) WC.n.cut = (WC.n.cut || 0) + 1; if (th) WC.n.thru = (WC.n.thru || 0) + 1; if (WC.cur) WC.cur.holes.push(H); while (WC.holes.length > WC.MAXHOLE) wcHoleDrop(WC.holes[0]);
+  if (cutM) { wcRoomCol(H); for (const G of WC.holes) if (G !== H && G.cut && !G.gone && G.O.distanceTo(O) < 20) wcRoomCol(G); }   /* 並んだ穴: 横の板が隣の穴の入口をふさがないように作り直す */
+  { const cx = (H.bx0 + H.bx1) / 2, cy = ((H.door ? H.yb : H.by0) + H.by1) / 2, w = (H.bx1 - H.bx0) * 1.15, h = (H.by1 - (H.door ? H.yb : H.by0)) * 1.1, Pm = O.clone().addScaledVector(u, cx); Pm.y += cy;
+    if (!hTop || O.y + H.by1 * 1.1 < gy + hTop) wcMark('rim', Pm, n, u, w, h, H.B.length > 1 ? 0 : wcRnd(-0.3, 0.3), 0.02); }   /* 縁の汚れの板 (屋根より上に出る時は貼らない) */
   return H;
+}
+/* 大きく壊れた (ユーザー「建物が直接壊れてほしい」): 開いた所の壁が大きな板の塊になって中へ崩れ落ち、上の縁からも落ちる。粉ぼこり */
+function wcBreakDeb(H, col, imp, vx, vz) {
+  const n = wcK(Math.min(10, 4 + imp * 0.25 | 0)), inN = H.N.clone().negate(), gc = _wcC.setHex(0x8e8a82).clone();
+  for (let k = 0, t = 0; k < n && t < 80; t++) { const x = wcRnd(H.bx0, H.bx1), y = wcRnd(Math.max(H.yb + 0.4, H.by0), H.by1); if (!wcIn(H, x, y)) continue; k++;
+    const P = H.O.clone().addScaledVector(H.U, x); P.y += y; wcChunk(P, k % 3 ? inN : H.N, k % 2 ? col : gc, wcRnd(0.45, 0.95), imp * 0.5, k % 3 ? -vx * 2 : vx * 0.3, k % 3 ? -vz * 2 : vz * 0.3); }   /* 押し込まれて中へ (wcChunk は vx を -0.08 倍で足す) */
+  for (let k = 0; k < wcK(3); k++) { const P = H.O.clone().addScaledVector(H.U, wcRnd(H.bx0 * 0.7, H.bx1 * 0.7)); P.y += H.by1 - 0.2; wcChunk(P, H.N, k % 2 ? gc : col, wcRnd(0.35, 0.75), 2, 0, 0); }   /* 上の縁から落ちる */
+  wcDust(H.O.clone().add(_wcV.set(0, 0.6, 0)), H.N, col, 2.2, vx, vz);
 }
 
 /* ---- 当たった時 (app.js の physics から): hit = 建物の光線の当たり、imp = 壁に向かう速さ (m/s)、tl = 壁ぞいの速さ ---- */
@@ -21418,13 +21521,16 @@ function wcVehSize() { const V = typeof VEH !== 'undefined' ? VEH : null, Hh = w
 function wcPush(hit, imp) {
   const o = hit.object, now = performance.now(), P = WC.push || (WC.push = { t: 0, s: 0, x: 0, z: 0, cd: 0 });
   if (o.userData.noHit || o.userData.wcRoom || [].concat(o.material).every(m => m && m.visible === false) || now < P.cd) return;
-  const p = hit.point; if (now - P.t > 300 || Math.hypot(p.x - P.x, p.z - P.z) > 2.5) P.s = 0; P.s += Math.min(0.1, (now - (P.t || now)) / 1000); P.t = now; P.x = p.x; P.z = p.z;
+  const p = hit.point, vs = wcVehSize(), fx = Math.sin(S.h), fz = Math.cos(S.h), off = (p.x - S.x) * Math.cos(S.h) - (p.z - S.z) * Math.sin(S.h);
+  if (Math.abs(off) > vs.hw * 0.5) return;   /* 車の角でこすっているだけでは崩さない (ユーザー「端をかすっただけで穴が開くのに通れない」) */
+  if (now - P.t > 300 || Math.hypot(p.x - P.x, p.z - P.z) > 2.5) P.s = 0; P.s += Math.min(0.1, (now - (P.t || now)) / 1000); P.t = now; P.x = p.x; P.z = p.z;
   if (P.s < 0.7) return; P.s = 0; P.cd = now + 900;
   const n = _wcN.copy(hit.face.normal).applyNormalMatrix(_wcM3.getNormalMatrix(o.matrixWorld)); n.y = 0; if (n.lengthSq() < 1e-4) return; n.normalize(); if ((S.x - p.x) * n.x + (S.z - p.z) * n.z < 0) n.negate();
-  if (wcProt(p.x, p.z)) return; const N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), vs = wcVehSize();
-  const site = wcSite(p, N, u, gy); WC.cur = site; const Pc = new THREE.Vector3(p.x, gy + Math.min(1.4, vs.h * 0.45), p.z), col = _wcC.setHex(0x9a968e).clone();
+  if (wcProt(p.x, p.z)) return; const N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), fN = -(fx * N.x + fz * N.z); if (fN < 0.7) return;   /* 斜めに押しているだけ */
+  const t = ((p.x - S.x) * N.x + (p.z - S.z) * N.z) / -fN, cx = S.x + fx * t, cz = S.z + fz * t;   /* 車の真ん中の線が壁に当たる所 */
+  const site = wcSite(p, N, u, gy); WC.cur = site; const Pc = new THREE.Vector3(cx, gy + Math.min(1.4, vs.h * 0.45), cz), col = _wcC.setHex(0x9a968e).clone();
   _wcRay.set(_wcV.set(p.x - N.x * 1.2, gy + 200, p.z - N.z * 1.2), _wcV2.set(0, -1, 0)); _wcRay.far = 260; const rh = _wcRay.intersectObjects(colliders, false)[0], Hb = rh ? rh.point.y - gy : 20;
-  const H = wcHole(Pc, N, u, gy, vs.hw + 0.4, col, Hb < 9.5 ? 'wood' : 'rc', 0, false, Hb > 0.5 ? Hb : undefined); WC.n.push = (WC.n.push || 0) + 1; WC.lastPush = { cut: !!H.cut, why: WC.cdbg, o: (o.name || '') + '|' + [].concat(o.material).map(q => q.type + (q.transparent ? 'T' : '')).join(',') + '|' + (o.geometry.index ? 'i' : 'n') + (o.parent === scene ? 's' : 'g') };
+  const H = wcHole(Pc, N, u, gy, vs.hw + 0.4, col, Hb < 9.5 ? 'wood' : 'rc', 0, false, Hb > 0.5 ? Hb : undefined, { door: 1, hw: vs.hw + 0.6, top: vs.h + 0.4, through: 1 }); WC.n.push = (WC.n.push || 0) + 1; WC.lastPush = { cut: !!H.cut, why: WC.cdbg, o: (o.name || '') + '|' + [].concat(o.material).map(q => q.type + (q.transparent ? 'T' : '')).join(',') + '|' + (o.geometry.index ? 'i' : 'n') + (o.parent === scene ? 's' : 'g') };
   for (let k = 0; k < wcK(6); k++) wcChunk(Pc.clone().addScaledVector(u, wcRnd(-1.2, 1.2)).add(_wcV.set(0, wcRnd(0, 1.5), 0)), N, k % 2 ? col : _wcC.setHex(0x8e8a82), wcRnd(0.25, 0.6), 4, 0, 0);
   wcDust(Pc, N, col, 1.2, 0, 0); if (H.cut) wcRefit(site); if (SND.knockLand && typeof sndOk === 'function' && sndOk()) SND.knockLand('concrete', 6, p.x, p.z);
 }
@@ -21437,21 +21543,27 @@ function wallHit0(hit, imp, tl, vx, vz) {
   const p = hit.point.clone(); if ((S.x - p.x) * n.x + (S.z - p.z) * n.z < 0) n.negate();   /* 外向き = 車のいる側 */
   const hr = o.userData.wcRec; if (hr && hr.H && (S.x - hr.H.O.x) * hr.H.N.x + (S.z - hr.H.O.z) * hr.H.N.z < 0) return;   /* 穴から中へ入った車が内から切り口に当たった: 外へ向けた穴は開けない */
   const N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), now = performance.now(), prot = wcProt(p.x, p.z);
+  /* 車のどこが当たったか: 車の横の端 (角) か真ん中か。正面に近い向きで当てた時は、車の真ん中の線が壁に当たる所 (cp) に穴を開ける (車が通れる所) */
+  const vs = wcVehSize(), fx = Math.sin(S.h), fz = Math.cos(S.h), fN = -(fx * N.x + fz * N.z), off = (p.x - S.x) * Math.cos(S.h) - (p.z - S.z) * Math.sin(S.h), edge = Math.abs(off) > vs.hw * 0.55 && fN < 0.95;
+  let cp = null; if (fN > 0.3) { const t = ((p.x - S.x) * N.x + (p.z - S.z) * N.z) / -fN, q = new THREE.Vector3(S.x + fx * t, 0, S.z + fz * t); if (t > 0 && Math.abs((q.x - p.x) * u.x + (q.z - p.z) * u.z) < 2.5) cp = q; }
+  const opt = { player: 1, edge, cp };
   const key = Math.round(p.x / 1.6) + ',' + Math.round(p.z / 1.6) + ',' + Math.round(p.y / 3); let C = WC.cells.get(key); if (!C) { C = { d: 0, t: 0, hole: null, lv: 0 }; WC.cells.set(key, C); }
   /* 擦りながら走る: 黒い擦り傷を細かく */
   if (imp < 2.5) { if (now - (WC.scrT || 0) < 110) return; WC.scrT = now; WC.cur = wcSite(p, N, u, gy); const sp = new THREE.Vector3(p.x, gy + wcRnd(0.5, 1.4), p.z); wcMark('scuff', sp, N, u, wcRnd(1.4, 2.6), wcRnd(0.25, 0.5), wcRnd(-0.06, 0.06)); return; }
   if (now - C.t < 250) return; C.t = now; C.d += imp; WC.n.hit++;
   const sp = Math.hypot(vx, vz), cy = gy + Math.min(2.2, Math.max(0.9, p.y - gy + 0.3)); const P = new THREE.Vector3(p.x, cy, p.z);
   const site = wcSite(p, N, u, gy); site.cells.add(key);
-  wcColor(hit).then(info => { const t0 = performance.now(); try { wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp); } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush', e); } } const ms = performance.now() - t0; WC.msA = Math.max(WC.msA || 0, ms); WC.lastMsA = ms; });
+  wcColor(hit).then(info => { const t0 = performance.now(); try { wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp, opt); } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush', e); } } const ms = performance.now() - t0; WC.msA = Math.max(WC.msA || 0, ms); WC.lastMsA = ms; });
 }
-function wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp) {
+function wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp, opt) {
+  opt = opt || {};
   const tp = (k) => { const q = performance.now(); (WC.prof || (WC.prof = {}))[k] = +(q - (WC.tp0 || q)).toFixed(2); WC.tp0 = q; }; WC.tp0 = performance.now(); WC.cur = site;
   const col = info.c, lum = (col.r + col.g + col.b) / 3, low = cy - gy < 3.2;
   let glass = low && (info.glassy || (col.b > col.r * 1.08 && lum < 0.55) || lum < 0.12), shutter = low && !glass && info.hsl.s < 0.1 && lum > 0.28 && lum < 0.8 && info.stripe >= 5;
   if (WC.force) { glass = WC.force === 'glass'; shutter = WC.force === 'shutter'; }   /* テスト用: 見分けを固定して撮る */
   tp('color');
   let lv = imp >= 8 || C.d >= 16 ? 3 : imp >= 4.5 || C.d >= 8 ? 2 : 1; if (prot) lv = 0;
+  if (opt.edge && imp < 14 && lv > 2) lv = 2;   /* 角でこすった・かすった: 表面が欠けて崩れるだけ (穴は開けない) */
   WC.last = { x: +p.x.toFixed(1), z: +p.z.toFixed(1), imp: +imp.toFixed(1), lv, prot, glass, shutter, col: '#' + col.getHexString(), stripe: info.stripe, d: +C.d.toFixed(1) };
   const snd = (m, v) => { if (typeof sndOk === 'function' && sndOk() && SND.knock) SND.knock(m, v, p.x, p.z); };
   /* 擦り傷はいつも */
@@ -21465,7 +21577,10 @@ function wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp) {
     WC.n.glass++; if (lv === 1) { wcMark('gcrack', P, N, u, 1.4, 1.4, wcRnd(0, 6)); snd('glass', imp); return; }
     if (typeof hitGlass === 'function') hitGlass(p.x + N.x * 0.3, p.z + N.z * 0.3, cy, N.x * imp * 0.5 + vx * 0.2, N.z * imp * 0.5 + vz * 0.2, Math.min(90, 25 + imp * 4));
     if (!C.gr) { C.gr = 1; wcGrains(p, N, vx, vz, Math.min(420, 160 + imp * 14), gy + 0.3, gy + 2.6, 2.4); wcMark('rubG', new THREE.Vector3(p.x + N.x * 1.2, gy, p.z + N.z * 1.2), new THREE.Vector3(0, 1, 0), u, 3.2, 2.4, wcRnd(0, 6), 0.03); }   /* 割れたガラスの粒が歩道に散って残る */
-    if (!C.hole && lv >= 2) C.hole = wcHole(P, N, u, gy, Math.min(1.5, 0.9 + imp * 0.04), col, 'shop', sp); else wcMark('gcrack', P, N, u, 2, 2, wcRnd(0, 6));
+    if (!C.hole && lv >= 2 && !opt.edge) { const vs = wcVehSize(), dr = lv === 3 && !opt.shell, Pc = dr && opt.cp ? new THREE.Vector3(opt.cp.x, P.y, opt.cp.z) : P;   /* 角でこすった時は割れない (ひびだけ) */
+      C.hole = wcHole(Pc, N, u, gy, Math.min(1.5, 0.9 + imp * 0.04), col, 'shop', sp, false, undefined, dr ? { door: 1, hw: vs.hw + 0.55 + Math.min(0.6, Math.max(0, imp - 8) * 0.06), top: vs.h + 0.35, through: 1 } : undefined);   /* 正面から強く: 車が通れる門 */
+      if (dr && opt.player && C.hole.cut && C.hole.door) { const fv = vx * Math.sin(S.h) + vz * Math.cos(S.h); if (Math.abs(fv) > Math.abs(S.v)) S.v = fv * 0.6; WC.keepV = +S.v.toFixed(1); } }
+    else wcMark('gcrack', P, N, u, 2, 2, wcRnd(0, 6));
     snd('glass', imp); C.lv = Math.max(C.lv, lv); return; }
   /* コンクリート・モルタル・木造 */
   wcMark('crack', P.clone().add(new THREE.Vector3(0, wcRnd(-0.3, 0.3), 0)).addScaledVector(u, wcRnd(-0.4, 0.4)), N, u, 1.2 + lv * 0.8, 1.2 + lv * 0.8, wcRnd(0, 6.28));
@@ -21487,15 +21602,22 @@ function wcApply(info, p, N, u, gy, C, imp, vx, vz, P, cy, prot, site, sp) {
   if (big || (hard && small)) { for (let k = 0; k < (imp >= 16 ? 5 : 3); k++) wcChunk(P.clone().add(_wcV.set(0, wcRnd(1.2, 2.6), 0)).addScaledVector(u, wcRnd(-1.2, 1.2)), N, k ? chipC : _wcC.setHex(0x8e8a82), wcRnd(0.5, 0.85), imp * 0.6, vx, vz); wcDust(P.clone().add(_wcV.set(0, 1.2, 0)), N, chipC, 1.5, vx, vz); }   /* 上から大きい壁の塊が落ちて、もうもうと粉ぼこり */
   tp('chunks');
   if (lv === 3 && H > 2.6) {
-    if (!C.hole) { let r = Math.min(2.6, 1.0 + imp * 0.06 + (C.d > 30 ? 0.3 : 0)), Pc = P; const fall = hard && small;
-      if (hard) r = Math.min(3.6, 1.2 + imp * 0.11);   /* 40km/h で 半径 2.4m、80km/h で 3.6m */
-      if (fall) { r = Math.min(3.4, Math.max(r, H * 0.62)); Pc = P.clone(); Pc.y = gy + Math.min(H * 0.5, r * 0.8); }   /* 低い建物 (物置・低い店・車庫): 前が崩れる (穴を建物の高さいっぱいに、中に落ちた屋根) */
-      C.hole = wcHole(Pc, N, u, gy, r, col, kind, sp, fall, H); C.nh = 1; if (SND.knockLand && typeof sndOk === 'function' && sndOk()) SND.knockLand('concrete', 9, p.x, p.z);
-      if (hard) { const ne = wcMob() ? 1 : imp >= 16 ? 3 : imp >= 13 ? 2 : 1; for (let k = 0; k < ne; k++) { const Q = Pc.clone().addScaledVector(u, (k % 2 ? 1 : -1) * r * wcRnd(0.85, 1.15)); Q.y += k === 2 ? r * 0.8 : wcRnd(-0.3, 0.6); if (Q.y - gy < H - 0.4) { wcHole(Q, N, u, gy, r * wcRnd(0.6, 0.8), col, kind, sp, fall, H); C.nh++; } }   /* すぐ横・上にも穴: 崩れた区画に見える */
-        site.ext = Math.max(site.ext, r * 1.8 + 1); wcMark('rubG', new THREE.Vector3(p.x + N.x * 1.6, gy, p.z + N.z * 1.6), new THREE.Vector3(0, 1, 0), u, r * 2.6, 2.6, wcRnd(0, 6), 0.03); wcDust(Pc, N, chipC, fall ? 2.2 : 1.6, vx, vz); } }   /* 直す人のシート・足場も広く */
-    else if (C.nh < 4) { C.nh++; const Q = P.clone().addScaledVector(u, (Math.random() < 0.5 ? -1 : 1) * wcRnd(0.9, 1.6)); Q.y += wcRnd(-0.2, 1.1); wcHole(Q, N, u, gy, Math.min(2.2, 0.9 + imp * 0.05), col, kind, sp, false, H); }   /* 同じ所にまた当てると穴が横・上へ広がる */
+    const brk = imp >= 14, vs = wcVehSize(), fall = hard && small && !opt.shell, again = C.hole && !C.hole.gone;
+    let hole = null;
+    if (opt.shell) { const r = Math.min(3.2, 0.7 + imp * 0.07); hole = wcHole(P, N, u, gy, r, col, kind, sp, false, H, { hw: r * 1.05, top: r * 1.3 + (P.y - gy), through: imp >= 18 }); }   /* 弾: 当たった高さに丸い穴 (低ければ門の形)。とても強いと向こうまで抜ける */
+    else if (!again || brk || (C.nh || 0) < 3) {   /* 同じ所にまた当てると開いた所が広がる (まとめて 1つに) */
+      const hw = vs.hw + 0.55 + Math.min(0.6, Math.max(0, imp - 8) * 0.06) + (brk ? 0.6 + Math.min(1.4, (imp - 14) * 0.1) : 0) + (again ? 0.4 : 0), top = vs.h + 0.35 + (brk ? 0.8 + Math.min(1.6, (imp - 14) * 0.12) : 0);   /* 幅の半分 = 車の半分 + 0.55m〜、高さ = 車 + 0.35m〜 (強いほど大きい) */
+      const Pc = (opt.cp && !opt.edge ? new THREE.Vector3(opt.cp.x, 0, opt.cp.z) : P.clone()); let r = Math.min(3.6, hw * 0.8); Pc.y = gy + Math.min(1.4, top * 0.4);
+      if (fall) { r = Math.min(3.4, Math.max(r, H * 0.62)); Pc.y = gy + Math.min(H * 0.5, r * 0.8); }   /* 低い建物 (物置・低い店・車庫): 前が崩れる (中に落ちた屋根) */
+      const more = brk && !wcMob() ? [1, -1].map(sg => ({ p: Pc.clone().addScaledVector(u, sg * hw * wcRnd(0.55, 0.9)).add(_wcV.set(0, top - (Pc.y - gy) + wcRnd(-0.5, 0.2), 0)), r: wcRnd(0.7, 1.3) })).filter(m => m.p.y - gy < H - 0.6) : [];   /* 大きく壊れた: 上の角も崩れてぎざぎざ */
+      if (big && H > 6.5 && !C.up) { C.up = 1; more.push({ p: Pc.clone().addScaledVector(u, wcRnd(-0.8, 0.8)).add(_wcV.set(0, top - (Pc.y - gy) + wcRnd(0.8, 1.6), 0)), r: wcRnd(0.9, 1.5) }); }   /* とても強いと 2階の壁まで割れる */
+      hole = wcHole(Pc, N, u, gy, r, col, kind, sp, fall, H, { door: 1, hw, top, through: 1, more }); }
     else wcMark('crack', P, N, u, 3.4, 3.4, wcRnd(0, 6.28));
-    if (big && H > 6.5 && !C.up) { C.up = 1; wcHole(P.clone().add(_wcV.set(0, wcRnd(2.6, 3.4), 0)).addScaledVector(u, wcRnd(-0.8, 0.8)), N, u, gy, wcRnd(0.9, 1.5), col, kind, sp); }   /* とても強いと2階の壁まで割れる */
+    if (hole) { C.hole = hole; C.nh = (C.nh || 0) + 1; if (SND.knockLand && typeof sndOk === 'function' && sndOk()) SND.knockLand('concrete', brk ? 10 : 8, p.x, p.z);
+      site.ext = Math.max(site.ext, (hole.bx1 - hole.bx0) / 2 + 1);
+      if (brk || fall) { wcBreakDeb(hole, chipC, imp, vx, vz); wcMark('rubG', new THREE.Vector3(p.x + N.x * 1.6, gy, p.z + N.z * 1.6), new THREE.Vector3(0, 1, 0), u, Math.min(7, hole.bx1 - hole.bx0 + 1), 2.6, wcRnd(0, 6), 0.03); }
+      if (opt.player && hole.cut && hole.door) { const fv = vx * Math.sin(S.h) + vz * Math.cos(S.h); if (Math.abs(fv) > Math.abs(S.v)) S.v = fv * (brk ? 0.8 : 0.55); WC.keepV = +S.v.toFixed(1); }   /* 壊して入れる所が開いたら車を止めない (当たった時に落ちた速さを戻す) */
+      WC.lastHole = { door: !!hole.door, thru: !!hole.through, cut: !!hole.cut, D: +(hole.D || 0).toFixed(1), w: +(hole.bx1 - hole.bx0).toFixed(1), h: +(hole.by1 - (hole.door ? hole.yb : hole.by0)).toFixed(1), nb: hole.B.length, brk, edge: !!opt.edge }; }
     if (H > 4.5 && C.lv < 3) { const L = (kind === 'wood' ? ['ac', 'pipe'] : ['sign', 'awning', 'ac', 'pipe']).sort(() => Math.random() - 0.5);   /* 木造の家は室外機と雨どいだけ */ for (let k = 0; k < (big ? 3 : 1 + Math.random() * 2.2 | 0); k++) { if ((L[k] === 'sign' || L[k] === 'awning') && Math.random() < 0.75) wcHang(P, N, u, gy, L[k]); else wcProp(P, N, u, gy, L[k]); } }   /* 看板・ひさしは多くが片方外れて垂れ下がる */
   }
   tp('hole');
@@ -21527,6 +21649,22 @@ function wallReset() {
   const F = WC.fence; for (const B of F.B) if (B.mesh) { scene.remove(B.mesh); B.mesh.geometry.dispose(); } F.B.length = 0; if (F.U) F.U.fBn.value = 0; F.px = undefined;
 }
 WC.hit = (h, i, t, vx, vz) => wallHit(h, i, t, vx, vz); WC.reset = () => wallReset();
+/* 外から壊す (警察の戦車の弾など): pos の近くの壁を dir の向き (水平) に、power (当たる速さ m/s ほど。8 で穴、14 で大きく崩れる、18 で向こうまで抜ける) で壊す。
+   壁があれば true。跡・かけら・穴・直しに来る人は車で当てた時と同じ */
+function wcBreakAt(pos, dir, power) {
+  try { wcCaps(); const d = new THREE.Vector3(dir.x, 0, dir.z); if (d.lengthSq() < 1e-6) return false; d.normalize();
+    const L = wcNear(pos, 8).filter(o => !o.userData.noHit && !o.userData.wcRoom && [].concat(o.material).some(m => m && m.visible !== false));
+    _wcRay.set(_wcV.set(pos.x, pos.y, pos.z).addScaledVector(d, -2), d); _wcRay.far = 6; const h = _wcRay.intersectObjects(L, false)[0]; if (!h || !h.face) return false; const o = h.object;
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); if (o.geometry.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() < 2.2) return false;
+    const n = _wcN.copy(h.face.normal).applyNormalMatrix(_wcM3.getNormalMatrix(o.matrixWorld)); n.y = 0; if (n.lengthSq() < 1e-4) return false; n.normalize(); if (n.dot(d) > 0) n.negate();
+    const p = h.point.clone(), N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), prot = wcProt(p.x, p.z), imp = Math.max(0, +power || 0);
+    const key = Math.round(p.x / 1.6) + ',' + Math.round(p.z / 1.6) + ',' + Math.round(p.y / 3); let C = WC.cells.get(key); if (!C) { C = { d: 0, t: 0, hole: null, lv: 0 }; WC.cells.set(key, C); } C.d += imp; WC.n.hit++; WC.n.shell = (WC.n.shell || 0) + 1;
+    const site = wcSite(p, N, u, gy); site.cells.add(key); const P = new THREE.Vector3(p.x, Math.max(gy + 0.6, p.y), p.z);
+    wcColor(h).then(info => { try { wcApply(info, p, N, u, gy, C, imp, d.x * imp * 0.5, d.z * imp * 0.5, P, P.y, prot, site, imp, { shell: 1 }); } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush', e); } } });
+    return true;
+  } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush', e); } return false; }
+}
+WC.breakAt = wcBreakAt;
 
 /* ==== もっとリアルに (ユーザー「建物壊れるのもっとリアルにしていい」): 跡は残り続ける (直す人はコーンとバリケードを置いて道のかけらを片付けるだけ) ====
    ガラス: 割れると細かい粒 (強化ガラスの粒) が歩道に散って残る。外壁: タイル・モルタルが欠けて下地のコンクリートが見える、長いひび、地面に粉と小さいかけら。
@@ -27910,7 +28048,7 @@ const POL = {
   on: !/nopolice/.test(location.search), heat: 0, star: 0, cars: [], proto: null, protoTried: false, graph: null,
   seen: false, lostT: 0, seenX: 0, seenZ: 0, coolT: 0, wrongT: 0, wrongMsgT: 0, bustT: 0, busted: 0, escapeT: 0, chased: false,
   knock0: -1, fly0: -1, spawnT: 0, blockT: 0, msgT: 0, lastSL: new Map(), ms: 0, msMax: 0, t: 0, ev: { knock: 0, car: 0, wall: 0, red: 0, wrong: 0, pol: 0 },
-  MAXC: [0, 1, 2, 3, 5, 7], VMAX: [0, 19, 22, 25, 28, 31], TH: [100000, 1000000, 5000000, 20000000, 100000000], lights: [], voices: [],
+  MAXC: [0, 1, 2, 3, 5, 7], VMAX: [0, 19, 22, 25, 28, 31], TH: [100000, 1000000, 10000000, 25000000, 50000000], lights: [], voices: [],
 };
 window.__police = POL;
 /* 赤い光: 2つ (スマホは1つ) を最初から置いておく (光の数を後から変えると街じゅうの材質を組み直して止まる) */
@@ -28068,7 +28206,7 @@ function polMake(kind) {
   scene.add(obj);
   if (P.kind === 'mil') lens.length = 0;
   return { obj, lens, glow, pool, rw, bar: bar !== obj ? bar : null, wAxis: P.mdl.wAxis, wa: 0, x: 0, z: 0, h: 0, vx: 0, vz: 0, v: 0, steer: 0, hl: P.hl, hw: P.hw, zc: P.zc,
-    path: null, pi: 0, planT: 0, role: 'tail', stun: 0, siren: true, ph: Math.random() * 6, hp: 1, hits: 0, stuck: 0, leave: false, wall: false, y: 0, pitch: 0, roll: 0, kind: P.kind || 'std', vk: P.kind === 'mini' ? 0.88 : P.kind === 'mil' ? 0.9 : 1, mass: P.kind === 'mil' ? 3800 : P.kind === 'van' ? 2400 : 0, mil: P.kind === 'mil', quiet: P.kind === 'mil' || P.kind === 'tank' };   /* quiet: サイレン・赤い光なし */
+    path: null, pi: 0, planT: 0, role: 'tail', stun: 0, siren: true, ph: Math.random() * 6, hp: 1, hits: 0, stuck: 0, leave: false, wall: false, y: 0, pitch: 0, roll: 0, kind: P.kind || 'std', vk: P.kind === 'mini' ? 0.88 : P.kind === 'mil' ? 1 : 1, mass: P.kind === 'mil' ? 3800 : P.kind === 'van' ? 2400 : 0, mil: P.kind === 'mil', quiet: P.kind === 'mil' || P.kind === 'tank' };   /* quiet: サイレン・赤い光なし */
 }
 
 /* 形を作るのに失敗したら、1回だけ一般車のセダンで作り直す (パトカーが一台も出なくなるのを防ぐ。f284e19 で未宣言の変数の誤りがあり、追跡がまるごと止まっていた) */
@@ -28196,7 +28334,7 @@ function dmgScan(dt) {
   /* 柵 (1区間)・建物: 穴 (面積)・割れた窓・へこみ・欠け */
   const B = dmgBase(), b0 = DMG.base;
   if (B.hf > b0.hf) dmgAdd((B.hf - b0.hf) * 60000);
-  if (B.hole > b0.hole && typeof WC !== 'undefined') { const n = Math.min(B.hole - b0.hole, WC.holes.length); for (const H of WC.holes.slice(-n)) dmgAdd(Math.PI * (H.r || 1) ** 2 * (H.kind === 'wood' ? 120000 : 250000)); }
+  if (B.hole > b0.hole && typeof WC !== 'undefined') { const n = Math.min(B.hole - b0.hole, WC.holes.length); for (const H of WC.holes.slice(-n)) dmgAdd(Math.min(3000000, Math.PI * (H.r || 1) ** 2 * (H.kind === 'wood' ? 40000 : 80000))); }   /* 壁の穴: 広さ × 4万 (木)・8万 (コンクリート)、1つ 300万まで (前は1回当てるだけで 800万近くになり、星が早く上がりすぎた) */
   if (B.glass > b0.glass) dmgAdd((B.glass - b0.glass) * 60000); if (B.dent > b0.dent) dmgAdd((B.dent - b0.dent) * 30000); if (B.chip > b0.chip) dmgAdd((B.chip - b0.chip) * 8000);
   DMG.base = B;
   /* 一般車: へこみ・外れた部品・割れたガラス (車ごとに増えた分)、はね飛ばした車は全損 */
@@ -28553,6 +28691,7 @@ function polVisual(c, dt) {
 /* ---------- 音: サイレン ---------- */
 function polSirens(dt, off) {
   if (typeof SND === 'undefined' || !SND.C) return; const C = SND.C;
+  if (typeof SND.sirenSet === 'function') { if (!off) for (const c of POL.cars) if (c.siren && !c.quiet) SND.sirenSet(c, 'pol', c.x, c.z, c.vx, c.vz); return; }   /* sound.js のサイレン (近い4台・本物に近い上がり下がり・ドップラー・建物の陰でこもる・壁の反射)。無いときは下の古い音 */
   if (off) { for (const v of POL.voices) v.g.gain.setTargetAtTime(0, C.currentTime, 0.05); return; }
   if (!POL.voices.length) {
     SND.keep(() => { for (let i = 0; i < 3; i++) { const o1 = SND.o('sawtooth', 600), o2 = SND.o('square', 600), lp = SND.f('lowpass', 2600, 0.8), pk = SND.f('peaking', 1300, 1.2), g = SND.g(0), p = SND.pan(0);
@@ -28800,9 +28939,10 @@ function puTank() { if (!POL.protos || !POL.protos.tank || POL.cars.some(c => c.
 const _puV = new THREE.Vector3(), _puQ = new THREE.Quaternion();
 function puShoot(c, dt) {
   if (!c.tur) { c.tur = c.obj.getObjectByName('puTurret'); c.gun = c.obj.getObjectByName('puGun'); c.muz = c.obj.getObjectByName('puMuzzle'); } const T = c.tur, gun = c.gun; if (!T || !gun || !c.muz) return; const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz);
-  const want = Math.atan2(dx, dz) - c.h; let e = want - T.rotation.y; while (e > Math.PI) e -= 2 * Math.PI; while (e < -Math.PI) e += 2 * Math.PI; T.rotation.y += THREE.MathUtils.clamp(e, -0.7 * dt, 0.7 * dt);
+  const want = Math.atan2(dx, dz) - c.h; let e = want - T.rotation.y; while (e > Math.PI) e -= 2 * Math.PI; while (e < -Math.PI) e += 2 * Math.PI; T.rotation.y += THREE.MathUtils.clamp(e, -1.2 * dt, 1.2 * dt);
   gun.rotation.x = -Math.atan2(1.2, Math.max(10, d)) * 0.5;
-  c.fireT = (c.fireT ?? 3) - dt; if (c.fireT > 0 || d > 150 || d < 18 || Math.abs(e) > 0.06 || !POL.seen) return; c.fireT = 4 + Math.random() * 2;
+  c.fireT = (c.fireT ?? 3) - dt; c.vk = d < 16 && (c.fireT ?? 3) < 1.5 ? 0.12 : 0.62;   /* 撃つ前 1.5秒は、近すぎればほぼ止まって間を取る (ほかの時は体当たりしに来る) */
+  if (c.fireT > 0 || d > 150 || d < 10 || Math.abs(e) > 0.15 || !POL.seen) return; c.fireT = 4 + Math.random() * 2;
   c.obj.updateMatrixWorld(true); const m = c.muz.getWorldPosition(new THREE.Vector3());
   const miss = d < 40 ? 2 + Math.random() * 4 : 3 + Math.random() * 9, ma = Math.random() * 6.28, lead = Math.min(1.2, d / 220);   /* 少し外れる所へ (まっすぐ当てない) */
   const tx = S.x + Math.sin(S.h) * S.v * lead + Math.cos(ma) * miss, tz = S.z + Math.cos(S.h) * S.v * lead + Math.sin(ma) * miss, ty = groundAt(tx, tz) + 0.3;
@@ -28825,6 +28965,8 @@ function puUpdate(dt) {
   /* 足りない空の追っ手を出す (1秒に1機まで)・多い分は帰らせる */
   if ((PU.spT = (PU.spT || 0) - dt) <= 0) { PU.spT = 1; for (const k of ['drone', 'heli', 'milheli']) { const L = PU.air.filter(a => a.type === k && !a.leave); if (L.length < W[k]) { puAirAdd(k); break; } if (L.length > W[k]) L[L.length - 1].leave = true; } }
   if (W.tank && (PU.tankT -= dt) <= 0) { PU.tankT = 6; puTank(); }
+  /* 地上の追っ手 (バン・トラック・戦車) が自分より後ろの 200m より遠くに5秒いたら引き上げさせる (前の方に出し直される) */
+  for (const c of POL.cars) { if (c.leave || c.dead || c.wall || !/^(van|mil|tank)$/.test(c.kind)) continue; const bx = c.x - S.x, bz = c.z - S.z; c.lagT = Math.hypot(bx, bz) > 200 && bx * Math.sin(S.h) + bz * Math.cos(S.h) < 0 ? (c.lagT || 0) + dt : 0; if (c.lagT > 5) { c.leave = true; c.siren = false; } }
   for (const a of PU.air.slice()) {
     const drone = a.type === 'drone', vmax = drone ? 32 : 48; let tx, ty, tz;
     if (a.leave) { const ax = a.x - S.x, az = a.z - S.z, al = Math.hypot(ax, az) || 1; tx = a.x + ax / al * 200; tz = a.z + az / al * 200; ty = gy + 120; if (al > 600) { puAirRemove(a); continue; } }
@@ -30005,6 +30147,7 @@ function fltDecorate() {
 /* ---------- 音: 救急車のサイレン「ピーポー」 (960Hz と 770Hz を 0.65秒ずつ) ---------- */
 function fltSiren(list) {
   if (typeof SND === 'undefined' || !SND.C) return; const C = SND.C, now = C.currentTime;
+  if (typeof SND.sirenSet === 'function') { for (const c of list) SND.sirenSet(c, 'amb', c.x, c.z, c.vx ?? Math.sin(c.h) * (c.v || 0), c.vz ?? Math.cos(c.h) * (c.v || 0)); if (FLEET.voice) FLEET.voice.g.gain.setTargetAtTime(0, now, 0.05); return; }   /* sound.js のサイレン (960/770Hz を 0.65秒ずつ・10Hz のビブラート・ドップラー・建物の陰) */
   if (!FLEET.voice) SND.keep(() => { const o = SND.o('square', 960), lp = SND.f('lowpass', 2400, 0.7), g = SND.g(0), p = SND.pan(0); o.connect(lp); lp.connect(g); g.connect(p); p.connect(SND.sfx); o.start(); FLEET.voice = { o, lp, g, p }; });
   const v = FLEET.voice, L = SND.lis; let best = null, bd = 1e9; for (const c of list) { const d = Math.hypot(c.x - L.x, c.z - L.z); if (d < bd) { bd = d; best = c; } }
   if (!best || bd > 500 || SND.vol.mute) { v.g.gain.setTargetAtTime(0, now, 0.1); return; }
@@ -30144,7 +30287,8 @@ function fltPlayerSiren(dt) {
   const P = VEH.on && VEH_CARS[VEH.kind], on = !!(P && P.siren && FLEET.psir && (state === 'race' || state === 'free')), c = VEH.c;
   if (!on && VEH.on === false) FLEET.psir = false;
   if (P && P.siren && c && c.lens) fltEnforceLights(c, on, 0.5 + 1.9 * (typeof NIGHT !== 'undefined' ? NIGHT : 0));
-  if (typeof SND !== 'undefined' && SND.C) { const C = SND.C, now = C.currentTime;
+  if (typeof SND !== 'undefined' && SND.C && typeof SND.sirenSet === 'function') { if (on && !SND.vol.mute) SND.sirenSet('player', P.siren === 'amb' ? 'amb' : 'pol', S.x, S.z, Math.sin(S.h) * (S.v || 0), Math.cos(S.h) * (S.v || 0), { own: true }); if (FLEET.pv) FLEET.pv.g.gain.setTargetAtTime(0, SND.C.currentTime, 0.05); }   /* 自分の車のサイレンも sound.js で */
+  else if (typeof SND !== 'undefined' && SND.C) { const C = SND.C, now = C.currentTime;
     if (!FLEET.pv && on) SND.keep(() => { const o = SND.o('sawtooth', 600), o2 = SND.o('square', 600), lp = SND.f('lowpass', 2400, 0.7), g = SND.g(0); o.connect(lp); o2.connect(lp); lp.connect(g); g.connect(SND.sfx); o.start(); o2.start(); FLEET.pv = { o, o2, g }; });
     const v = FLEET.pv; if (v) { if (!on || SND.vol.mute) v.g.gain.setTargetAtTime(0, now, 0.08); else { let f;
       if (P.siren === 'amb') f = ((FLEET.t % 1.3) < 0.65 ? 960 : 770); else { const u = (FLEET.t % 3.2) / 3.2, sh = u < 0.53 ? 1 - Math.pow(1 - u / 0.53, 2.2) : Math.pow(1 - (u - 0.53) / 0.47, 1.6); f = 430 + 520 * sh; }
