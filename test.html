@@ -479,6 +479,24 @@ const canvas = $('view');
    投影行列の z を 0..1 の逆向きに・空 (z = w で一番奥に置く) をほぼ 0 に (ちょうど 0 だと切り落とされて空が黒くなった)。影の地図は前の向きのまま描く (影の比べ方を変えないため) */
 const RZ = (() => { if (MOB || /[?&]norz\b/.test(location.search)) return null; try { const c = document.createElement('canvas').getContext('webgl2'), ok = !!(c && c.getExtension('EXT_clip_control')), lc = c && c.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); return ok ? { on: false } : null; } catch (e) { return null; } })();
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !MOB, powerPreference: 'high-performance', logarithmicDepthBuffer: !RZ });
+/* 写真のテクスチャ (sRGB) を GPU に送るのを速くする: three は texStorage2D (先に入れ物だけ作る) → texSubImage2D (絵を入れる) で送るが、Mac (ANGLE Metal) では
+   sRGB でこれをすると 2048 角 1枚に約35ms かかり、最初の景色を描く時に写真 53枚で約1.9秒止まっていた。入れ物を作ったすぐ後に同じテクスチャへ絵全体を入れる時だけ、
+   texImage2D 1回にまとめる (約6ms。ミップマップの全段まで同じ画素になるのを確かめた)。それ以外の呼び出しが来たら、先に元どおり入れ物を作る */
+{ const gl = renderer.getContext();
+  if (typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext) {
+    const T2 = gl.TEXTURE_2D, S8 = gl.SRGB8_ALPHA8, RGBA = gl.RGBA, UB = gl.UNSIGNED_BYTE, o = {}, conv = new WeakMap(); let pd = null;
+    for (const k of ['texStorage2D', 'texSubImage2D', 'texImage2D', 'generateMipmap', 'framebufferTexture2D', 'copyTexSubImage2D', 'deleteTexture', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) o[k] = gl[k].bind(gl);
+    const flush = () => { const p = pd; pd = null; const cur = gl.getParameter(gl.TEXTURE_BINDING_2D); if (cur !== p.tex) gl.bindTexture(T2, p.tex); o.texStorage2D(T2, p.lv, S8, p.w, p.h); if (cur !== p.tex) gl.bindTexture(T2, cur); };
+    gl.texStorage2D = (t, lv, f, w, h) => { if (pd) flush(); if (t === T2 && f === S8) { pd = { tex: gl.getParameter(gl.TEXTURE_BINDING_2D), lv, w, h }; return; } o.texStorage2D(t, lv, f, w, h); };
+    gl.texSubImage2D = (...a) => {
+      if (pd) { const s = a[6], tex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        if (a.length === 7 && a[0] === T2 && a[1] === 0 && a[2] === 0 && a[3] === 0 && a[4] === RGBA && a[5] === UB && tex === pd.tex && s && typeof s === 'object' && !ArrayBuffer.isView(s) && s.width === pd.w && s.height === pd.h) {
+          o.texImage2D(T2, 0, S8, RGBA, UB, s); conv.set(tex, { w: pd.w, h: pd.h, lv: new Set([0]) }); pd = null; return; }
+        flush(); }
+      if (a[0] === T2 && a[1] > 0) { const c = conv.get(gl.getParameter(gl.TEXTURE_BINDING_2D)); if (c && !c.lv.has(a[1])) { c.lv.add(a[1]); o.texImage2D(T2, a[1], S8, Math.max(1, c.w >> a[1]), Math.max(1, c.h >> a[1]), 0, RGBA, UB, null); } }   /* 段ごとに絵を入れる時は、その段の入れ物を先に作る */
+      return o.texSubImage2D(...a); };
+    gl.deleteTexture = t => { if (pd && pd.tex === t) pd = null; return o.deleteTexture(t); };
+    for (const k of ['texImage2D', 'generateMipmap', 'framebufferTexture2D', 'copyTexSubImage2D', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) { const f = o[k]; gl[k] = (...a) => { if (pd) flush(); return f(...a); }; } } }
 if (RZ) { const gl = renderer.getContext(), ext = gl.getExtension('EXT_clip_control'), F = { [gl.LESS]: gl.GREATER, [gl.LEQUAL]: gl.GEQUAL, [gl.GREATER]: gl.LESS, [gl.GEQUAL]: gl.LEQUAL };
   const oDF = gl.depthFunc.bind(gl), oCD = gl.clearDepth.bind(gl), oPO = gl.polygonOffset.bind(gl), oUL = gl.getUniformLocation.bind(gl), oUM = gl.uniformMatrix4fv.bind(gl), oSS = gl.shaderSource.bind(gl), M = new Float32Array(16);
   let lf = gl.LESS, lc = 1;
@@ -9117,16 +9135,20 @@ function shaderWarmMore(what) {
   return new Promise(res => { const step = () => { const ts = performance.now(); scene.updateMatrixWorld(true); while (jobs.length && performance.now() - ts < 8) { const [w, q] = jobs.shift(); one(w, q); } if (jobs.length) setTimeout(step, 16); else res(); }; step(); })
     .then(() => Promise.all(ps.map(p => Promise.resolve(p).catch(() => {})))).finally(() => { rt.dispose(); console.log('shaderWarmMore ' + what + ' ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms'); });
 }
-{ let done = false; const iv = setInterval(() => { if (done) return; const H = window.__hit; if (H && H.ready) { done = true; clearInterval(iv); if (state === 'menu') setTimeout(() => shaderWarmMore('cv,rt,l5,l7'), 500); } }, 1000); }   /* 走っている間は組み立てない (一度に組み立てると 0.4秒ほど止まる。使う時に1本ずつの方がまし) */
+{ let done = false; const iv = setInterval(() => { if (done) return; const H = window.__hit; if (H && H.ready) { done = true; clearInterval(iv); if (state === 'menu') setTimeout(() => shaderWarmMore(!HQ && composerLo ? 'rt,l5,l7' : 'cv,rt,l5,l7'), 500); } }, 1000); }   /* 走っている間は組み立てない (一度に組み立てると 0.4秒ほど止まる。使う時に1本ずつの方がまし) */
 async function shaderWarm() {
   spotPadFrame(); if (typeof hitSpark === 'function' && window.__hit && !window.__hit.spk) hitSpark(0, -1e4, 0, 0, 0, 0);   /* 火花の光 (hit.js が最初のフレームで置く PointLight) も先に置いて、光の数を走る時と同じにする */
   scene.updateMatrixWorld(true); const t0 = performance.now(), n0 = renderer.info.programs.length;
   /* compile は material を持つ物を全部組み立てるので、形 (geometry) の無い物は外しておく (three.js がエラーになる)。compileAsync は呼んだ時に組み立てを始めるので、すぐ戻す */
   const comp = () => { const off = []; scene.traverse(o => { if (o.material && !(o.geometry && o.geometry.attributes)) { off.push([o, o.material]); o.material = null; } }); try { return renderer.compileAsync(scene, camera); } finally { for (const [o, m] of off) o.material = m; } };
-  await comp();
+  /* reversed-Z の時は画質「低」も描画先 (composerLo) に描くので、最初のコマに要るのは描画先の分 (出力が linear・トーンマップ無し)。前は画面へ直接の分を組み立てていて、
+     最初の景色を描く時に描画先の分 約130本をその場で組み立てて約1.2秒止まっていた。画面へ直接の分は後で (メニューが出て 2.5秒後) 組み立てる */
+  const toRT = !HQ && !!composerLo;
+  if (toRT) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }
+  else await comp();
   /* 描画先に描く分 (画質「中」「高」・ミラー) は読み込みの後 (メニューが出て 2.5秒後) に組み立てる。最初は画質「低」(自動) なので、読み込み中には要らない (読み込みが約1秒短くなる) */
   if (!MOB && HQ) { const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }), prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); let p; try { p = comp(); } finally { renderer.setRenderTarget(prev); } await p; rt.dispose(); }   /* 画質「中」「高」を選んである時は最初から要るので今 */
-  else if (!MOB) setTimeout(() => { shaderWarmMore('rt,l5,l7'); }, 2500);
+  else if (!MOB) setTimeout(() => { shaderWarmMore(toRT ? 'l5,l7' : 'rt,l5,l7'); }, 2500);
   if (!MOB && HQ) setTimeout(() => { shaderWarmMore('l5,l7'); }, 2500);
   console.log('shaderWarm ' + (renderer.info.programs.length - n0) + ' programs ' + Math.round(performance.now() - t0) + 'ms');
 }
@@ -10624,7 +10646,7 @@ function carLightRig(c) {
   const rc = k => LR && LR[k] ? { W: LR.W, H: LR.H, list: LR[k] } : null;
   const low = L => L.filter(t => t.y < LS.texH && t.lamp), tx = (reg, cls, i, f = L => L.filter(t => !t.paint), rk) => lampTexMesh(o, f(LS.tex[reg][i]), cls, rk ? rc(rk) : null);
   let LA = null; o.traverse(q => { if (!LA && q.userData.lampAdd) LA = q.userData.lampAdd; });
-  const ta = (reg, cls, k) => LA && LA[k] && LA.re ? [0, 1].map(i => lampTexMesh(o, LS.tex[reg][i].filter(t => LA.re.test(t.mn || '')), cls, { W: LA.W, H: LA.H, list: LA[k], grow: reg === 'rear' ? LA.grow : null })) : [];   /* lampsAdd の四角のランプ */
+  const ta = (reg, cls, k) => LA && LA[k] && LA.re ? [0, 1].map(i => lampTexMesh(o, LS.tex[reg][i].filter(t => LA.re.test(t.mn || '')), cls, { W: LA.W, H: LA.H, list: LA[k], grow: reg === 'rear' ? LA.grow : null, pix: LA.pix && LA.pix[k] })) : [];   /* lampsAdd の四角のランプ */
   const both = (reg, cls, rk, f) => [tx(reg, cls, 0, f, rk), tx(reg, cls, 1, f, rk)];
   let tail, head, rev, tl, tr, pos = null;
   if (LR) {   /* 場所が決まっているモデル: 前後の面のうち、その四角の中の画素だけ (左右は面を切り分けて別々に) */
@@ -10737,7 +10759,7 @@ class LampSet {
 }
 function lampMesh(o, tris, lift = 0.004, red = false) {   /* tris: [{P:[9], C:[9], N:[3]}] → 光る形 (MeshBasic、頂点の色 × 材質の色)。red: 尾灯は元のレンズが白っぽくても赤いレンズの色にする */
   if (!tris || !tris.length) return null; const pos = new Float32Array(tris.length * 9), colr = new Float32Array(tris.length * 9);
-  tris.forEach((t, i) => { for (let k = 0; k < 9; k++) { pos[i * 9 + k] = t.P[k] + t.N[k % 3] * lift; colr[i * 9 + k] = t.C[k]; } if (red) for (let v = 0; v < 3; v++) { const L = Math.max(0.35, colr[i * 9 + v * 3], colr[i * 9 + v * 3 + 1], colr[i * 9 + v * 3 + 2]); colr[i * 9 + v * 3] = L; colr[i * 9 + v * 3 + 1] = L * 0.08; colr[i * 9 + v * 3 + 2] = L * 0.06; } });
+  tris.forEach((t, i) => { for (let k = 0; k < 9; k++) { pos[i * 9 + k] = t.P[k] + t.N[k % 3] * lift; colr[i * 9 + k] = t.C[k]; } if (red) for (let v = 0; v < 3; v++) { const L = 0.6 + 0.4 * Math.min(1, Math.max(colr[i * 9 + v * 3], colr[i * 9 + v * 3 + 1], colr[i * 9 + v * 3 + 2]));   /* 暗いレンズの色でも明るさをそろえる (模様の明暗は少し残す) */ colr[i * 9 + v * 3] = L; colr[i * 9 + v * 3 + 1] = L * 0.08; colr[i * 9 + v * 3 + 2] = L * 0.06; } });
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(colr, 3));
   const m = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }); m.visible = false;
   g.computeBoundingBox(); m.userData.lb = g.boundingBox.clone(); m.userData.tris = tris;
@@ -10750,6 +10772,7 @@ const LAMP_PIX = {
   red: (r, g, b) => r > 0.3 && g < r * 0.3 && b < r * 0.35,
   redL: (r, g, b) => r > 0.1 && g < r * 0.62 && b < r * 0.62,   /* 尾灯の材質の中の暗い赤 */
   allA: (r, g, b) => r + g + b > 0.45,   /* ウインカーの名前の材質: 黒くない所全部 */
+  tan: (r, g, b) => r > 0.35 && r > b * 1.2 && g > r * 0.55,   /* 白っぽい・橙っぽいレンズ (赤でない、車体の白でない) */
   amber: (r, g, b) => r > 0.55 && g > r * 0.48 && g < r * 0.75 && b < r * 0.3,   /* 黄色のナンバー (g/r≈0.82) は入れない */
   white: (r, g, b) => (r + g + b) / 3 > 0.82 && Math.max(r, g, b) - Math.min(r, g, b) < 0.12,
 };
@@ -10759,7 +10782,7 @@ function lampMaskTex(map, cls, col, rects) {   /* col: 材質の色 (テクス�
   try { const im = map.image, w = Math.min(1024, im.width), h = Math.min(1024, im.height), c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, w, h);
     const d = g.getImageData(0, 0, w, h), p = d.data, f = LAMP_PIX[cls] || LAMP_PIX[cls.replace(/W$/, '')], cr = col ? col.r : 1, cg = col ? col.g : 1, cb = col ? col.b : 1; let n = 0;
     const inR = rects ? (i => { const x = (i / 4) % w, y = Math.floor(i / 4 / w), u = x / w * rects.W, v = y / h * rects.H; return rects.list.some(([x0, y0, x1, y1]) => u >= x0 && u <= x1 && v >= y0 && v <= y1); }) : null;
-    for (let i = 0; i < p.length; i += 4) { const ok = inR ? inR(i) : f(p[i] / 255 * cr, p[i + 1] / 255 * cg, p[i + 2] / 255 * cb); p[i + 3] = ok ? 255 : 0; if (ok) { n++; const mx = Math.max(p[i], p[i + 1], p[i + 2]) / 255, k = cls === 'red' || cls === 'redL' ? 0.3 + 0.7 * mx : 0.55 + 0.45 * mx; if (cls === 'red' || cls === 'redL') { p[i] = 255 * k; p[i + 1] = 22 * k; p[i + 2] = 16 * k; } else if (cls === 'amber' || /A$/.test(cls)) { p[i] = 255 * k; p[i + 1] = 112 * k; p[i + 2] = 10 * k; } else if (/W$/.test(cls)) { p[i] = p[i + 1] = p[i + 2] = 255 * (0.8 + 0.2 * k); } else for (let q = 0; q < 3; q++) p[i + q] += (255 - p[i + q]) * 0.5; } }   /* 光る画素はその色ではっきり光る (テクスチャの暗い赤のままだと夜も点いて見えなかった・透明なレンズは白っぽかった)。明暗の模様は少し残す */
+    for (let i = 0; i < p.length; i += 4) { const ok = inR ? inR(i) && (!rects.pix || LAMP_PIX[rects.pix](p[i] / 255 * cr, p[i + 1] / 255 * cg, p[i + 2] / 255 * cb)) : f(p[i] / 255 * cr, p[i + 1] / 255 * cg, p[i + 2] / 255 * cb); p[i + 3] = ok ? 255 : 0; if (ok) { n++; const mx = Math.max(p[i], p[i + 1], p[i + 2]) / 255, k = cls === 'red' || cls === 'redL' ? 0.3 + 0.7 * mx : 0.55 + 0.45 * mx; if (cls === 'red' || cls === 'redL') { p[i] = 255 * k; p[i + 1] = 22 * k; p[i + 2] = 16 * k; } else if (cls === 'amber' || /A$/.test(cls)) { p[i] = 255 * k; p[i + 1] = 112 * k; p[i + 2] = 10 * k; } else if (/W$/.test(cls)) { p[i] = p[i + 1] = p[i + 2] = 255 * (0.8 + 0.2 * k); } else for (let q = 0; q < 3; q++) p[i + q] += (255 - p[i + q]) * 0.5; } }   /* 光る画素はその色ではっきり光る (テクスチャの暗い赤のままだと夜も点いて見えなかった・透明なレンズは白っぽかった)。明暗の模様は少し残す */
     if (n > 4) { g.putImageData(d, 0, 0); t = map.clone(); t.source = new THREE.Source(c); t.needsUpdate = true; const al = new Uint8Array(w * h); for (let i = 0; i < al.length; i++) al[i] = p[i * 4 + 3]; t.userData.mk = { w, h, a: al }; } } catch (e) { t = null; }
   _lampMask.set(key, t); return t;
 }
@@ -10895,7 +10918,7 @@ function updateCarLights(dt) {
       else { const st = S.steer || 0; if (Math.abs(st) > 0.45 && Math.abs(S.v) < 14) { car.userData.blinkS = Math.sign(st); car.userData.blinkT = 1.0; } else car.userData.blinkT = Math.max(0, (car.userData.blinkT || 0) - dt); bl = car.userData.blinkT > 0 ? -car.userData.blinkS : 0; }
       turnLamp(R.tl, (bl < 0 || hz) && lit); turnLamp(R.tr, (bl > 0 || hz) && lit); } }
   /* 近くの3台の前照灯だけ本物の光で路面を照らす */
-  if (night && !_spots.length) for (let k = 0; k < 3; k++) { const L = new THREE.SpotLight(0xfff1d8, 0, 32, 0.5, 0.6, 1.4); L.castShadow = false; scene.add(L, L.target); _spots.push(L); }
+  if (night && !_spots.length) { for (let k = 0; k < 3; k++) { const L = new THREE.SpotLight(0xfff1d8, 0, 32, 0.5, 0.6, 1.4); L.castShadow = false; scene.add(L, L.target); _spots.push(L); } if (typeof puSearchInit === 'function') puSearchInit(); }   /* 追っ手の探照灯も同じ時に足す (光の数が変わって材質を組み直すのを 1回に) */
   _clNear -= dt;
   if (_spots.length && _clNear <= 0) { _clNear = 0.4; const cam = camera.position;
     const near = night ? traffic.filter(c => c.obj && !c.parked && !c.fly).sort((p, q) => (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 - ((q.x - cam.x) ** 2 + (q.z - cam.z) ** 2)).slice(0, 3) : [];
@@ -12986,8 +13009,9 @@ function frame(now) {
    中身は3種類 (initRanking が順に試す):
      'db'    claude.ai の Artifact の db (window.claude.use('db'))。c0 は前からの scores / ghosts、c1 は scores_c1 / ghosts_c1、dmg は scores_dmg
      'http'  同じ場所の api/rank.php (server/sakura/、PHP + SQLite)
-     'cloud' window.MCR_RANK_URL (または localStorage mcr_rank_url) に置いた別のサーバ。rank.php と同じよびかけ (?board=…) で話す
-   どれも無い所 (GitHub Pages など) では「この表示では使えません」と出し、自己ベストだけ記録する。
+     'cloud' 別のサーバ。rank.php と同じよびかけ (?board=…) で話す。mikanpakupero.github.io では Cloudflare Workers + D1 の RANK_CLOUD
+             (server/cloudflare/)。ほかの場所でも window.MCR_RANK_URL か localStorage mcr_rank_url (https だけ) に置けば使える
+   どれも無い所では「この表示では使えません」と出し、自己ベストだけ記録する。
    key はこのブラウザで作る乱数 (localStorage mcr_rk)。サーバは key の sha256 を id にするので、id を知っていても他人の記録は書き換えられない (前と同じ)。
    ずるの見張り: サーバ側でタイムの下限 (コースごと)・被害額の上限 (走った秒数あたり) を見る。ゴーストはコースのゲートを通っているかも見る (rank.php)。 */
 const RANK_BOARDS = {
@@ -12998,6 +13022,7 @@ const rank = { backend: null, uid: null, b: { c0: { list: [], topGhost: null, to
   tab: { menu: 'c0', result: 'c0' }, free: null, pend: null };
 const RANK = rank;   /* 名前を2つ (RANK.backend とも書ける) */
 const RANK_API = 'api/rank.php';
+const RANK_CLOUD = 'https://mcr-rank.mikanlovedaisuki.workers.dev';   /* server/cloudflare/ (CORS は mikanpakupero.github.io と localhost だけ) */
 function rankKey() {
   let k = null; try { k = localStorage.getItem('mcr_rk'); } catch (e) {}
   if (!k || !/^[0-9a-f]{32}$/.test(k)) { const a = new Uint8Array(16); crypto.getRandomValues(a); k = Array.from(a, b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem('mcr_rk', k); } catch (e) {} }
@@ -13047,7 +13072,7 @@ async function initRanking() {
   const tryHttp = async (base, kind) => { const B = rankHttpBackend(base, kind); try { await B.list('c0'); return B; } catch (e) { return null; } };
   try {
     if (window.claude?.use) { const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]); if (db) { const uid = user ? await user.id() : null; rank.backend = rankDbBackend(db, uid); rank.uid = uid; } }
-    if (!rank.backend) { let cloud = window.MCR_RANK_URL; try { cloud = cloud || localStorage.getItem('mcr_rank_url'); } catch (e) {} if (cloud && /^https:\/\//.test(cloud)) rank.backend = await tryHttp(cloud, 'cloud'); }
+    if (!rank.backend) { let cloud = window.MCR_RANK_URL; try { cloud = cloud || localStorage.getItem('mcr_rank_url'); } catch (e) {} if (!cloud && location.hostname === 'mikanpakupero.github.io') cloud = RANK_CLOUD; if (cloud && /^https:\/\//.test(cloud)) rank.backend = await tryHttp(cloud, 'cloud'); }
     if (!rank.backend) rank.backend = await tryHttp(RANK_API, 'http');
   } catch (e) { console.warn('ranking', e); }
   if (rank.backend) { for (const b of Object.keys(RANK_BOARDS)) { try { const me = await rank.backend.hello(b); if (me) { rank.uid = me.id; if (me.best != null) rank.b[b].myBest = me.best; } } catch (e) {} }
@@ -23022,7 +23047,7 @@ function carSep() {
   /* 自分の車 ↔ 車 */
   for (const B of L) {
     if (B.y > 1.2 || Math.abs(B.x - px) > R || Math.abs(B.z - pz) > R) continue;
-    if (B.pol && (B.c.wall || B.c.armor)) continue;   /* 検問の止まっているパトカー・戦車は police.js の polCollide で (ここで先に押し離すと、当たり・へこみ・回りが付かない) */
+    if (B.pol && (B.c.wall || B.c.armor || B.c.ram)) continue;   /* 検問の止まっているパトカー・戦車は police.js の polCollide で (ここで先に押し離すと、当たり・へこみ・回りが付かない) */
     const o = sepMtv(px, pz, BB.th, BB.hl, BB.hw, B.x, B.z, B.h, B.l, B.w); if (!o) continue;
     const nx = o.nx, nz = o.nz, pen = Math.min(1.2, o.o), kB = mP / (mP + B.m), kP = 1 - kB;   /* kB: 相手が動く分 (軽いほど大きい) */
     S.x -= nx * pen * kP; S.z -= nz * pen * kP; px -= nx * pen * kP; pz -= nz * pen * kP; sepMove(B, nx * pen * kB, nz * pen * kB);
@@ -28199,14 +28224,15 @@ function polBadge(g, x, y, r) {
 /* 種類: std = 白黒のセダン (クラウン)、unm = 覆面 (同じクラウンを暗い色で、屋根に磁石の赤色灯を1つ)、mini = ミニパト (小さい車、白黒・短い赤色灯) */
 function polBuildProto(kind = 'std') {
   if (kind === 'tank') return puTankProto();   /* 戦車 (pursuit.js で形を作る) */
-  if (kind === 'std') POL.protoTried = true; const mini = kind === 'mini', mil = kind === 'mil', unm = kind === 'unm' || mil;
-  const mdl0 = kind === 'van' ? carModels.find(m => m.real && m.model === 'himedic') || null : mil ? carModels.find(m => m.real && m.model === 'toyoace') || null : null; if (mini || (kind === 'van' || mil) && !mdl0) return null;   /* バン型の警察車両 (ハイメディックの形)・迷彩のトラック (トヨエースの形) */   /* ミニパトは実在の小さい車の模型が手に入るまで作らない (camry のパトカーになる) */
+  if (kind === 'std') POL.protoTried = true; const mini = kind === 'mini', mil = kind === 'mil', unm = kind === 'unm' || mil, swat = kind === 'swat', riot = kind === 'riot' || swat;
+  const mdl0 = kind === 'van' ? carModels.find(m => m.real && m.model === 'himedic') || null : mil ? carModels.find(m => m.real && m.model === 'toyoace') || null : swat ? carModels.find(m => m.real && m.model === 'toyoace') || null : riot ? carModels.find(m => m.real && m.model === 'coaster') || null : null; if (mini || (kind === 'van' || mil || riot) && !mdl0) return null;   /* swat = 特型警備車 (トヨエースの箱の形を黒に近い紺に、前に突進用の鉄のバンパー) */   /* riot = 機動隊の輸送車 (コースターの形を紺がかった灰色に、窓に金網、屋根に赤色灯) */   /* バン型の警察車両 (ハイメディックの形)・迷彩のトラック (トヨエースの形) */   /* ミニパトは実在の小さい車の模型が手に入るまで作らない (camry のパトカーになる) */
   const mdl = mdl0 || POL.mdl || carModels.find(m => m.real && m.model === 'camry') || carModels.find(m => m.real && m.model === 'crown') || carModels.find(m => m.real && m.model === 'camry') || carModels.find(m => m.real && /sedan|taxi/.test(m.name)); if (!mdl) return null;
   const obj = mdl.obj.clone(true); const lampMats = [];
-  dressRealCar(Object.assign({}, mdl, { colors: null, name: 'sedan' }), obj, mil ? PU_OLIVE : unm ? 0x2c3036 : 0xffffff, lampMats);
-  if (kind === 'van' || mil) obj.traverse(o => { if (!o.isMesh) return; const one = !Array.isArray(o.material), L = [].concat(o.material).map(m => { const nm = m.name || '';
+  dressRealCar(Object.assign({}, mdl, { colors: null, name: 'sedan' }), obj, mil ? PU_OLIVE : swat ? 0x1a2030 : riot ? 0x3a4a5f : unm ? 0x2c3036 : 0xffffff, lampMats);
+  if (kind === 'van' || mil || riot) obj.traverse(o => { if (!o.isMesh) return; const one = !Array.isArray(o.material), L = [].concat(o.material).map(m => { const nm = m.name || '';
     if (kind === 'van' && /^(Red_Line|Flashlights|Rear_Glass)$/.test(nm)) { m = m.clone(); m.color.set(nm === 'Red_Line' ? 0x16181b : 0x111316); }   /* 救急車の赤い帯・屋根の前の赤い灯の箱・赤いガラスを暗く (赤色灯は上の灯の棒) */
-    else if (mil && nm === 'Body') { m = m.clone(); m.color.set(PU_OLIVE); }   /* トヨエースは塗装の材質が無く白いテクスチャなので、色を掛けてオリーブドラブに */
+    else if ((mil || swat) && nm === 'Body') { m = m.clone(); m.color.set(swat ? 0x1a2030 : PU_OLIVE); }
+    else if (riot && nm === 'Material_0') { m = m.clone(); m.color.set(0x5d6f8a); }   /* コースターは塗装の材質が無く 1枚のテクスチャ: 色を掛けて紺がかった灰色に (窓は暗いまま) */   /* トヨエースは塗装の材質が無く白いテクスチャなので、色を掛けてオリーブドラブに */
     return m; }); o.material = one ? L[0] : L; });
   obj.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(obj), y0 = bb.min.y, H = bb.max.y - y0, L = bb.max.z - bb.min.z, zc = (bb.max.z + bb.min.z) / 2;
   /* タクシーの屋根の行灯 (屋根の上の小さい物) があれば隠す */
@@ -28235,7 +28261,7 @@ function polBuildProto(kind = 'std') {
      ヘッドライト = 前半分にある灯りの材質の部品の、いちばん下 */
   let hlLow = wy + wr * 0.8; { const hb = new THREE.Box3(); obj.traverse(o => { if (!o.isMesh || !o.visible || ![].concat(o.material).some(m => lampMats.includes(m))) return; const b = new THREE.Box3().setFromObject(o); if (b.min.z > zc + L * 0.25) hb.union(b); }); if (!hb.isEmpty() && hb.min.y > y0 + 0.2 && hb.min.y < line) hlLow = hb.min.y; }
   const uA = { value: new THREE.Vector4(line, wzF, Math.max(wzF + 0.25, zF - 0.5), Math.min(0, hlLow - 0.03 - line)) };   /* ボンネットは前の端まで白 (先を黒くするとヘッドライトの上にかぶって見えた) */
-  if (!unm) obj.traverse(o => { if (!o.isMesh) return; for (const m of [].concat(o.material)) { if (!m.userData.paint || m.userData.polTwo) continue; m.userData.polTwo = true; m.color.set(0xffffff);
+  if (!unm && !riot) obj.traverse(o => { if (!o.isMesh) return; for (const m of [].concat(o.material)) { if (!m.userData.paint || m.userData.polTwo) continue; m.userData.polTwo = true; m.color.set(0xffffff);
     const ob = m.onBeforeCompile; m.onBeforeCompile = function (sh) { if (ob) ob.call(this, sh); sh.uniforms.uPolA = uA; sh.uniforms.uPolW = { value: (bb.max.x - bb.min.x) / 2 }; sh.uniforms.uPolB = { value: belt };
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uPolA; uniform float uPolW, uPolB;').replace('float carLow', POL_TWO); };
     m.customProgramCacheKey = () => 'carpaintPol3'; m.needsUpdate = true; } });
@@ -28284,7 +28310,9 @@ function polBuildProto(kind = 'std') {
     for (const s2 of [-1, 1]) { const x = s2 * hw * 0.3, hh2 = castB(x, gy, zF + 1, 0, 0, -1); if (!hh2) continue; const fr = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.065, 0.03, 2, 0.012), dark); fr.position.copy(hh2.point); fr.position.z += 0.006; fr.userData.noBB = true; obj.add(fr);
       const lm = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.048, 0.03, 2, 0.012), lens[s2 < 0 ? 0 : 1]); lm.position.copy(hh2.point); lm.position.z += 0.014; lm.userData.noBB = true; obj.add(lm); } }
   /* 窓ガラス: 模型のガラスはほとんど黒で中が見えない → 濃いめのスモークにして、中の警官が見えるように */
-  { const gm = new Map(); obj.traverse(o => { if (!o.isMesh) return; const ms = [].concat(o.material).map(m => { if (!m || m.name === 'lamplens' || !/glass|window/i.test(m.name || '')) return m; let g = gm.get(m); if (!g) { g = m.clone(); g.color.set(0x1b2024); g.transparent = true; g.opacity = 0.42; g.depthWrite = false; g.roughness = 0.04; g.metalness = 0.2; gm.set(m, g); } return g; }); o.material = Array.isArray(o.material) ? ms : ms[0]; }); }
+  if (riot) { const cv = document.createElement('canvas'); cv.width = cv.height = 64; const g2 = cv.getContext('2d'); g2.fillStyle = 'rgba(18,22,26,0.55)'; g2.fillRect(0, 0, 64, 64); g2.strokeStyle = 'rgba(150,156,162,1)'; g2.lineWidth = 5; g2.beginPath(); for (let k = 0; k <= 64; k += 16) { g2.moveTo(k, 0); g2.lineTo(k, 64); g2.moveTo(0, k); g2.lineTo(64, k); } g2.stroke();   /* 窓の金網 (機動隊の車の窓は石よけの網) */
+    const gt = new THREE.CanvasTexture(cv); gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(14, 5); gt.colorSpace = THREE.SRGBColorSpace; POL.riotGrid = gt; }
+  { const gm = new Map(); obj.traverse(o => { if (!o.isMesh) return; const ms = [].concat(o.material).map(m => { if (!m || m.name === 'lamplens' || !/glass|window/i.test(m.name || '')) return m; let g = gm.get(m); if (!g) { g = m.clone(); g.color.set(0x1b2024); g.transparent = true; g.opacity = 0.42; g.depthWrite = false; g.roughness = 0.04; g.metalness = 0.2; if (riot) { g.map = POL.riotGrid; g.color.set(0xffffff); g.opacity = 1; } gm.set(m, g); } return g; }); o.material = Array.isArray(o.material) ? ms : ms[0]; }); }
   /* 乗っている警官 2人 (運転席 = 右、助手席): 紺の制服・制帽、肌の顔。窓越しに見える程度の簡単な形 */
   { const navy = new THREE.MeshStandardMaterial({ color: 0x1c2638, roughness: 0.8 }), skin = new THREE.MeshStandardMaterial({ color: 0xc89a7a, roughness: 0.7 }), shirt = new THREE.MeshStandardMaterial({ color: 0x8fa3b8, roughness: 0.8 }), visor = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.3 });
     const hy = belt + 0.2, sz = roof.z + 0.32;   /* 頭の高さ・前の座席の前後 */
@@ -28305,6 +28333,10 @@ function polBuildProto(kind = 'std') {
   /* 屋根の上 (上から見える)・ボンネットの番号はなし */
   obj.traverse(o => { if (o.isMesh) { o.castShadow = o.castShadow ?? true; } });
   pool.removeFromParent(); carContactShadow(obj); obj.add(pool);   /* 接地影は車の大きさで (路面の赤い明るみの板 9x11m を入れて測ると、車のまわりに大きな黒い四角の影が出ていた) */
+  if (swat) { const st = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.55, metalness: 0.6 }), hw = (bb.max.x - bb.min.x) / 2, yb = y0 + 0.28;   /* 突進用の鉄のバンパー: 横の太い2本と縦の柱、前の角を覆う */
+    for (const [y, hh] of [[yb + 0.12, 0.16], [yb + 0.5, 0.12]]) { const b = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.08, hh, 0.16), st); b.position.set(0, y, zF + 0.16); b.userData.noBB = true; obj.add(b); }
+    for (const x of [-hw * 0.75, -hw * 0.25, hw * 0.25, hw * 0.75]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.62, 0.12), st); b.position.set(x, yb + 0.3, zF + 0.17); b.userData.noBB = true; obj.add(b); }
+    for (const s2 of [-1, 1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.62, 0.5), st); b.position.set(s2 * (hw + 0.02), yb + 0.3, zF - 0.05); b.userData.noBB = true; obj.add(b); } }
   if (mil) { bar.visible = false; glow.visible = false; pool.visible = false; }   /* 迷彩のトラック: 赤色灯なし */
   const P = { kind, obj, mdl, lens, glow, pool, bar, lampMats, hl: L / 2, hw: (bb.max.x - bb.min.x) / 2, zc };
   return P;
@@ -28319,7 +28351,7 @@ function polMake(kind) {
   scene.add(obj);
   if (P.kind === 'mil') lens.length = 0;
   return { obj, lens, glow, pool, rw, bar: bar !== obj ? bar : null, wAxis: P.mdl.wAxis, wa: 0, x: 0, z: 0, h: 0, vx: 0, vz: 0, v: 0, steer: 0, hl: P.hl, hw: P.hw, zc: P.zc,
-    path: null, pi: 0, planT: 0, role: 'tail', stun: 0, siren: true, ph: Math.random() * 6, hp: 1, hits: 0, stuck: 0, leave: false, wall: false, y: 0, pitch: 0, roll: 0, kind: P.kind || 'std', vk: P.kind === 'mini' ? 0.88 : P.kind === 'mil' ? 1 : 1, mass: P.kind === 'mil' ? 3800 : P.kind === 'van' ? 2400 : 0, mil: P.kind === 'mil', quiet: P.kind === 'mil' || P.kind === 'tank' };   /* quiet: サイレン・赤い光なし */
+    path: null, pi: 0, planT: 0, role: 'tail', stun: 0, siren: true, ph: Math.random() * 6, hp: 1, hits: 0, stuck: 0, leave: false, wall: false, y: 0, pitch: 0, roll: 0, kind: P.kind || 'std', vk: P.kind === 'mini' ? 0.88 : P.kind === 'mil' ? 1 : 1, mass: P.kind === 'riot' ? 5200 : P.kind === 'mil' ? 3800 : P.kind === 'van' ? 2400 : 0, mil: P.kind === 'mil', quiet: P.kind === 'mil' || P.kind === 'tank' };   /* quiet: サイレン・赤い光なし */
 }
 
 /* 形を作るのに失敗したら、1回だけ一般車のセダンで作り直す (パトカーが一台も出なくなるのを防ぐ。f284e19 で未宣言の変数の誤りがあり、追跡がまるごと止まっていた) */
@@ -28594,11 +28626,13 @@ function polParked(c, dt) {
 }
 function polDrive(c, dt, i) {
   if (c.dead) { const k = Math.exp(-dt * 1.6); c.vx *= k; c.vz *= k; c.v = Math.hypot(c.vx, c.vz); c.x += c.vx * dt; c.z += c.vz * dt; c.steer *= k; polWall(c, dt); return; }   /* 大破: 惰性で止まるだけ */
+  if (c.ak === undefined && typeof puChar === 'function') puChar(c);
+  if (c.kind === 'swat' && typeof puSwatDrive === 'function' && puSwatDrive(c, dt)) return;   /* SWAT: 間を取って止まり、まっすぐ突進 (pursuit.js) */
   if (c.lurk) { polLurk(c, dt); if (c.lurk) return; }   /* 先回り: 横道で待つ */
   const BB = bodyBox(), fx = Math.sin(c.h), fz = Math.cos(c.h), pfx = Math.sin(S.h), pfz = Math.cos(S.h), prx = Math.cos(S.h), prz = -Math.sin(S.h);
   const bcx = S.x + BB.fx * BB.zc, bcz = S.z + BB.fz * BB.zc, dx = bcx - c.x, dz = bcz - c.z, d = Math.hypot(dx, dz);
   let vmax = POL.VMAX[Math.max(1, POL.star)] * (c.leave ? 0.6 : 1) * (c.vk || 1);
-  if (!c.leave && d > 12) vmax = Math.max(vmax, Math.min(36, Math.abs(S.v) * 1.1 + Math.min(6, (d - 12) * 0.15) + Math.min(8, Math.max(0, d - 40) * 0.05)));   /* 離れている間は追いつける速さまで上げる (遅いと出ても見えないまま置いていかれる) */
+  if (!c.leave && d > 12) vmax = Math.max(vmax, Math.min(36 * Math.min(1, (c.vk || 1) + 0.06), Math.abs(S.v) * 1.1 + Math.min(6, (d - 12) * 0.15) + Math.min(8, Math.max(0, d - 40) * 0.05)));   /* 離れている間は追いつける速さまで上げる (遅いと出ても見えないまま置いていかれる) */
   let tx, tz, vT = vmax, direct = false;
   c.planT -= dt; c.squeeze = false; c.block = false;
   /* 引き上げる: プレイヤーから離れる向きに道をたどる */
@@ -28674,14 +28708,15 @@ function polDrive(c, dt, i) {
   for (const o of traffic) { if (o.parked || o.fly || Math.abs(o.x - c.x) > 16 || Math.abs(o.z - c.z) > 16) continue; const ex = o.x - c.x, ez = o.z - c.z, ah = ex * fx + ez * fz, sd = ex * fz - ez * fx; if (ah > 0 && ah < 10 + c.v * 0.6 && Math.abs(sd) < 2.4) { const sh = sd > 0.4 ? 1 : 3; tx -= Math.cos(c.h) * sh * (sd > 0.4 ? -1 : 1); tz += Math.sin(c.h) * sh * (sd > 0.4 ? -1 : 1); if (!direct && ah < 7) vT = Math.min(vT, Math.max(7, (o.v || 0) + 4)); } }   /* 右から追い越す (一般車は左へ寄っている) */
   /* ハンドル (自転車モデル) */
   const want = Math.atan2(tx - c.x, tz - c.z), err = _pAng(want - c.h), ctrl = c.stun > 0 ? 0.15 : 1;
-  const WB = 2.8, maxSt = Math.min(0.6, Math.atan(WB * 8.5 / Math.max(1, c.v * c.v)));
+  const WB = 2.8, maxSt = Math.min(0.6, Math.atan(WB * 8.5 * (c.gk || 1) / Math.max(1, c.v * c.v)));
   let stT = THREE.MathUtils.clamp(err * 1.6, -maxSt, maxSt); if (c.backT > 0) { c.backT -= dt; vT = -4; stT = c.backS * 0.55; } c.steer += (stT - c.steer) * Math.min(1, dt * 6) * ctrl;
   if (Math.abs(err) > 1.0 && c.v < 7 && c.stun <= 0 && !(c.backT > 0)) { c.h += Math.sign(err) * Math.min(Math.abs(err), 1.5 * dt); vT = Math.min(vT, 2.5); }   /* 大きく向きが違う (出たて・行き過ぎ): その場で小さく回る */
   c.dbg = [direct ? 'd' : c.path ? 'p' + c.pi + '/' + c.path.length : '-', +vT.toFixed(1), +err.toFixed(2), +c.stun.toFixed(1), +(c.stuck || 0).toFixed(1)];
   /* アクセル・ブレーキ */
-  const vf = c.vx * fx + c.vz * fz; let a = THREE.MathUtils.clamp((vT - vf) * 2.2, -9, 4.2 + POL.star * 0.35); if (c.stun > 0) a = Math.min(a, 0) * 0.3;
+  const vf = c.vx * fx + c.vz * fz; let a = THREE.MathUtils.clamp((vT - vf) * (vT < vf ? 2.2 * (c.bk || 1) : 2.2), -9 * (c.bk || 1), (4.2 + POL.star * 0.35) * (c.ak || 1));   /* ak・bk・gk: 種類と 1台ごとの違い (pursuit.js puChar) */ if (c.stun > 0) a = Math.min(a, 0) * 0.3;
   let nvf = vf + a * dt;
   const yaw = nvf * Math.tan(c.steer) / WB; c.h += yaw * dt;
+  if (c.wr) { c.h += c.wr * dt; c.wr *= Math.exp(-dt * (c.stun > 0 ? 1.6 : 4)); if (Math.abs(c.wr) < 0.02) c.wr = 0; }   /* 当てられて回る: 角・後ろの端を押されると向きが流れ、タイヤが滑る間 (stun) はなかなか止まらない */
   /* 横すべり: 横の速さはタイヤで消える (当てられた直後はすべる) */
   const nfx = Math.sin(c.h), nfz = Math.cos(c.h), nrx = Math.cos(c.h), nrz = -Math.sin(c.h);
   let vl = c.vx * nrx + c.vz * nrz; vl *= Math.exp(-dt * (c.stun > 0 ? 1.2 : 9));
@@ -28710,7 +28745,7 @@ function polWall(c, dt) {
 /* ---------- 耐久: 強くぶつけるたびに減る (1 → 0)。0.65 で白い湯気・赤色灯の片方が割れる、0.3 で屋根の赤色灯が外れて落ちる (サイレンも止まる)、
    0 で大破: 黒い煙を出して止まり、追ってこない (台数に数えないので、しばらくして新しいパトカーが来る)。見た目のへこみ・部品は crash.js の crashAt ---------- */
 function polDamage(c, imp, nx, nz, mine) {
-  if (c.dead || c.armor || !(imp > 3)) return; const dh = Math.min(Math.max(0, c.hp), (imp - 2) / (mine ? 32 : 45)); c.hp -= (imp - 2) / (mine ? 32 : 45); if (mine) dmgAdd(dh * 4500000);   /* パトカーの修理代 (全損 450万円) */
+  if (c.dead || c.armor || !(imp > 3)) return; const dh = Math.min(Math.max(0, c.hp), (imp - 2) / (mine ? 26 : 45) * (c.tough || 1)); c.hp -= (imp - 2) / (mine ? 26 : 45) * (c.tough || 1);   /* 自分から 15m/s で 2回、10m/s で 3〜4回で動けなくなる (ユーザー「パトカーは割とすぐ壊れてもいい」) */ if (mine) dmgAdd(dh * 4500000);   /* パトカーの修理代 (全損 450万円) */
   const bb = typeof crBoxOf === 'function' ? crBoxOf(c.obj) : null;
   const smoke = (g, rate) => { if (!bb || typeof CR === 'undefined') return; if (!c.smk) { c.smk = { root: c.obj, p: new THREE.Vector3((bb.min.x + bb.max.x) / 2, bb.min.y + (bb.max.y - bb.min.y) * 0.55, bb.max.z - 0.6), t: 0, e: 0, life: 1e9 }; CR.smoke.push(c.smk); } c.smk.g = g; c.smk.rate = rate; };
   if (c.hp < 0.65 && !c.dmg1) { c.dmg1 = 1; smoke(0.58, 0.32);
@@ -28759,13 +28794,13 @@ function polCollide(c) {
     if (c.block && penS >= penL && ah > 0) { S.v *= Math.exp(-dtC * 0.9); POL.fbT = POL.t; }   /* 前でブレーキをかけるパトカーに当たっている: 押しても重くて進めない */
     if (vrel < 0) { const j = -vrel * 1.35; c.vx += nx * j * kP; c.vz += nz * j * kP; const dvB = j * kB; S.v -= (nx * BB.fx + nz * BB.fz) * dvB;
       const imp = -vrel; c.stun = Math.max(c.stun, Math.min(1.6, imp * 0.12));
-      if (c.wall) { const tx = -nz, tz = nx, sf = Math.sin(c.h), cf = Math.cos(c.h), ext = (ux, uz) => c.hl * Math.abs(sf * ux + cf * uz) + c.hw * Math.abs(cf * ux - sf * uz), lat0 = THREE.MathUtils.clamp((bcx - pcx) * tx + (bcz - pcz) * tz, -ext(tx, tz), ext(tx, tz));
+      { const tx = -nz, tz = nx, sf = Math.sin(c.h), cf = Math.cos(c.h), ext = (ux, uz) => c.hl * Math.abs(sf * ux + cf * uz) + c.hw * Math.abs(cf * ux - sf * uz), lat0 = THREE.MathUtils.clamp((bcx - pcx) * tx + (bcz - pcz) * tz, -ext(tx, tz), ext(tx, tz));
         const rx = -nx * ext(nx, nz) + tx * lat0 + Math.sin(c.h) * c.zc, rz = -nz * ext(nx, nz) + tz * lat0 + Math.cos(c.h) * c.zc, dvx = nx * j * kP, dvz = nz * j * kP;   /* 当たった所 (車の中心から): 角や後ろの端を押されると回る */
         c.wr = THREE.MathUtils.clamp((c.wr || 0) + (dvx * rz - dvz * rx) / ((c.hl * c.hl + c.hw * c.hw) / 3), -3, 3); }
       /* 横から当てられた: バスの向きが少し振られる */
       const lat = nx * BB.rx + nz * BB.rz; if (Math.abs(lat) > 0.6 && imp > 2) S.h -= Math.sign(lat) * Math.sign(ah >= 0 ? 1 : -1) * Math.min(0.12, imp * 0.008);
       if (c.role === 'pit' && Math.abs(lat) > 0.5 && ah < -BB.hl * 0.25 && !(c.pitHit > POL.t - 2)) { c.pitHit = POL.t; S.h += Math.sign(lat) * Math.min(0.45, 0.2 + Math.abs(S.v) * 0.012); S.v *= 0.72; POL.pitN = (POL.pitN || 0) + 1; POL.ev.pit = POL.pitN; c.role = 'tail'; c.tailT = 0; }   /* PIT: 後ろの角を横から押されて回る */
-      if (c.armor && imp > 3 && typeof puKnock === 'function') puKnock(-nx, -nz, 2 + imp * 0.5, Math.min(1, imp / 12));   /* 戦車に当たる・当てられる: 押し出されて跳ねる (壊れて止まらない) */
+      if ((c.armor || c.ram) && imp > 3 && typeof puKnock === 'function') { puKnock(-nx, -nz, (c.ram ? 4 : 2) + imp * (c.ram ? 0.7 : 0.5), Math.min(1, imp / (c.ram ? 9 : 12))); if (c.rs === 'charge') { c.rs = 'recover'; c.rt = 2.5; POL.ev.ram = (POL.ev.ram || 0) + 1; } }   /* SWAT の突進は大きく飛ばす */   /* 戦車に当たる・当てられる: 押し出されて跳ねる (壊れて止まらない) */
       if (imp > 2.5) { bump = Math.min(1, imp / 16); S.jolt = Math.max(S.jolt || 0, Math.min(1, imp / 12)); audio.thud(imp);
         const hx = (pcx + bcx) / 2 + nx * 0, hz = (pcz + bcz) / 2; if (typeof hitSpark === 'function' && !(c.spT > POL.t - 0.3)) { c.spT = POL.t; hitSpark(c.x - nx * c.hw, groundAt(c.x, c.z) + 0.7, c.z - nz * c.hw, (c.vx + bvx) / 2, (c.vz + bvz) / 2, 18 + imp * 3); }
         const CR = window.__crash; if (CR && CR.at) { CR.at(c.obj, bcx, bcz, imp, -nx * imp, -nz * imp); if (imp > 4) CR.at(typeof crPlayerRoot === 'function' ? crPlayerRoot() : car, c.x, c.z, imp * 0.7, nx * imp, nz * imp); }
@@ -29039,14 +29074,14 @@ function puAirAdd(type) {
 function puAirRemove(a) { a.obj.removeFromParent(); for (const m of [a.leds[0].material, a.leds[1].material, a.beam && a.beam.material]) if (m) m.dispose(); if (!a.shared) for (const o of [...(a.rot || []), a.main, a.tail]) if (o) o.traverse(q => { if (q.geometry) q.geometry.dispose(); }); const i = PU.air.indexOf(a); if (i >= 0) PU.air.splice(i, 1); }
 function puReset() { for (const a of PU.air.slice()) puAirRemove(a); for (const s of PU.shells) s.m.removeFromParent(); PU.shells.length = 0; for (const f of PU.fx) f.m.removeFromParent(); PU.fx.length = 0; PU.fireT = 3; PU.smk.length = 0; for (const R of PU.crushed) { for (const [ch, sy, py] of R.K) { ch.scale.y = sy; ch.position.y = py; } R.o.puCrush = 0; } PU.crushed.length = 0; S.air = null; }
 /* 星ごとに欲しい数 */
-function puWant() { const s = POL.star; return { drone: s >= 4 ? 3 : s >= 3 ? 2 : 0, heli: s >= 4 ? 1 : 0, milheli: s >= 5 ? 1 : 0, van: s >= 3 ? 2 : 0, mil: s >= 5 ? 2 : 0, tank: s >= 5 ? 1 : 0 }; }
+function puWant() { const s = POL.star; return { drone: s >= 4 ? 3 : s >= 3 ? 2 : 0, heli: s >= 4 ? 1 : 0, milheli: s >= 5 ? 1 : 0, van: s >= 3 ? 2 : 0, riot: s >= 3 ? 1 : 0, swat: s >= 4 ? 1 : 0, mil: s >= 5 ? 2 : 0, tank: s >= 5 ? 1 : 0 }; }
 /* 地上の形 (police.js の polBuildProto で作る) を、その星に上がった時に先に作っておく */
 function puProtos() { if (!POL.protos) return; const s = POL.star;
   if (POL.protos.tank && POL.protos.tank.fake && PU.real && PU.real.tank && !POL.cars.some(c => c.kind === 'tank')) delete POL.protos.tank;   /* 模型が読めたら作りの戦車と入れ替える */
-  for (const k of s >= 5 ? ['van', 'mil', 'tank'] : s >= 3 ? ['van'] : []) if (!(k in POL.protos)) { try { POL.protos[k] = polBuildProto(k); } catch (e) { console.warn('pursuit ' + k, e); POL.protos[k] = null; } } }
+  for (const k of s >= 5 ? ['van', 'riot', 'swat', 'mil', 'tank'] : s >= 4 ? ['van', 'riot', 'swat'] : s >= 3 ? ['van', 'riot'] : []) if (!(k in POL.protos)) { try { POL.protos[k] = polBuildProto(k); } catch (e) { console.warn('pursuit ' + k, e); POL.protos[k] = null; } } }
 /* 新しく出すパトカーの形: バン・迷彩のトラックが足りなければそれを (police.js の polPickKind から) */
 function puPickKind(role) { if (role === 'wall' || !POL.protos) return null; const W = puWant(), n = k => POL.cars.filter(c => c.kind === k && !c.leave).length;
-  if (W.mil && POL.protos.mil && n('mil') < W.mil && Math.random() < 0.5) return 'mil'; if (W.van && POL.protos.van && n('van') < W.van && Math.random() < 0.45) return 'van'; return null; }
+  if (W.mil && POL.protos.mil && n('mil') < W.mil && Math.random() < 0.5) return 'mil'; if (W.swat && POL.protos.swat && n('swat') < W.swat && Math.random() < 0.5) return 'swat'; if (W.riot && POL.protos.riot && n('riot') < W.riot && Math.random() < 0.4) return 'riot'; if (W.van && POL.protos.van && n('van') < W.van && Math.random() < 0.45) return 'van'; return null; }
 /* 戦車: 前の道 (130〜220m) に出し、前に回ってふさぐ役から */
 function puTank() { if (!POL.protos || !POL.protos.tank || POL.cars.some(c => c.kind === 'tank' && !c.leave)) return; const c = polSpawn('pass', [110, 220]); if (!c) return;
   const i = POL.cars.indexOf(c); c.obj.removeFromParent(); const t = polMake('tank'); Object.assign(t, { x: c.x, z: c.z, h: c.h, y: c.y, role: 'pass', path: c.path, pi: c.pi, siren: false, vk: 0.62, mass: 60000, armor: true }); t.fake = !!POL.protos.tank.fake; POL.cars[i] = t; polMsg('戦車が出動', 1.8); }
@@ -29190,6 +29225,43 @@ function puCrushedStep(dt) {
     if (R.t < 0.3 && o.fly) o.fly.rx = R.rz * Math.min(1, R.t / 0.25); }
 }
 function puFlash(p, s, life, col) { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: col || 0xffd9a0, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); sp.position.copy(p); sp.scale.setScalar(s); scene.add(sp); PU.fx.push({ m: sp, t: 0, T: life, s }); }
+/* ---------- 夜の探照灯: 自分の車が見えているドローン・ヘリのうち近い 1機から、影の無い SpotLight 1つで路面と車を丸く照らし、光の筋 (足し算の円すい) を見せる
+   (ユーザー「夜はドローンとヘリがライトを当てる」)。光は夜になって街の車の光を足す時に一緒に足す (puSearchInit、材質の組み直しを 1回に) ---------- */
+function puSearchInit() { if (PU.sl) return; const L = new THREE.SpotLight(0xeaf0ff, 0, 200, 0.1, 0.45, 2); L.castShadow = false; scene.add(L, L.target); PU.sl = L;
+  const cg = new THREE.ConeGeometry(1, 1, 24, 1, true); cg.translate(0, -0.5, 0); PU.slB = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0xeef2ff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false })); PU.slB.visible = false; PU.slB.frustumCulled = false; scene.add(PU.slB);
+  PU.slS = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: 0xf2f6ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); PU.slS.visible = false; scene.add(PU.slS); }
+function puSearch(dt) { const L = PU.sl; if (!L) return; let best = null, bd = 1e9;
+  if (NIGHT > 0.3) for (const a of PU.air) { if (a.leave || !a.los) continue; const d = Math.hypot(a.x - S.x, a.y - S.y, a.z - S.z); if (d < (a.type === 'drone' ? 95 : 260) && d < bd) { bd = d; best = a; } }
+  if (!best) { L.intensity = 0; PU.slB.visible = PU.slS.visible = false; PU.slA = null; return; }
+  const gy = groundAt(S.x, S.z), drone = best.type === 'drone'; if (PU.slA !== best) { PU.slA = best; PU.slP = new THREE.Vector3(S.x, gy, S.z); }
+  PU.slP.lerp(_puV.set(S.x + Math.sin(S.h) * S.v * 0.15, gy, S.z + Math.cos(S.h) * S.v * 0.15), Math.min(1, dt * 4));   /* 光の丸は車を少し遅れて追う */
+  const src = _puA.set(best.x, best.y - (drone ? 0.5 : 1.6), best.z), D = src.distanceTo(PU.slP), rr = drone ? 4.2 : 6.5;
+  L.position.copy(src); L.target.position.copy(PU.slP); L.target.updateMatrixWorld(); L.angle = Math.atan(rr / Math.max(5, D)); L.intensity = 5 * D * D * Math.min(1, (NIGHT - 0.3) / 0.4); L.distance = D * 1.6;   /* 距離によらず同じくらいの明るさの丸 */
+  const B = PU.slB; if (best.beam) B.visible = false; else { B.visible = true; B.position.copy(src); B.scale.set(rr, D, rr); B.quaternion.setFromUnitVectors(_puB.set(0, -1, 0), _puV.copy(PU.slP).sub(src).normalize()); B.material.opacity = 0.018 + 0.022 * NIGHT; }   /* 警察のヘリは自分の光の筋を使う */
+  PU.slS.visible = true; PU.slS.position.copy(src); PU.slS.scale.setScalar(drone ? 2.2 : 4); PU.slS.material.opacity = Math.min(1, NIGHT); }
+/* ---------- 追っ手の性格 (ユーザー「敵の速度みんな同じやったらあれやから、いい感じに調整しといて」): v 最高の速さ・a 加速・g 曲がり (横の踏ん張り)・b ブレーキの強さ。
+   パトカーは速くて小回りが利く (壊れやすい)、バン・機動隊の車は遅くて重い、SWAT は突進の時だけいちばん速いが曲がれない、戦車は遅い、迷彩のトラックは中くらい。
+   さらに 1台ごとに ±10% ずらす (同じ動きで固まって走らない)。空の追っ手は上から距離を保つ (puUpdate) ---------- */
+const PU_CHAR = { std: [1.0, 1.1, 1.12, 1.05], mini: [0.92, 1.0, 1.18, 1.0], unm: [1.03, 1.12, 1.06, 1.05], van: [0.84, 0.75, 0.86, 0.85], riot: [0.76, 0.6, 0.72, 0.75], swat: [0.86, 0.85, 0.6, 0.8], mil: [0.9, 0.8, 0.85, 0.85], tank: [0.62, 0.5, 0.7, 0.7] };
+function puChar(c) { const K = PU_CHAR[c.kind] || PU_CHAR.std, r = () => 0.9 + Math.random() * 0.2; if (c.kind !== 'tank') c.vk = K[0] * r(); c.ak = K[1] * r(); c.gk = K[2] * r(); c.bk = K[3] * r();
+  if (c.kind === 'swat') { c.mass = 9000; c.tough = 0.3; c.ram = true; c.rs = 'follow'; c.rt = 2; } if (c.kind === 'riot') c.tough = 0.6; if (c.kind === 'van') c.tough = 0.8; }
+/* ---------- SWAT の突進: ついて走り (follow)、こちらが前 18〜75m のまっすぐな道にいると止まって向きを合わせ (hold 1〜1.6秒)、
+   弾が着く所を少し先読みして、まっすぐ 38m/s まで加速 (charge)。曲がるのは 1秒に 0.22 rad だけなので、よけると行き過ぎる。通り過ぎた・壁に当たった・当てた後は 2.5秒立て直す ---------- */
+function puSwatDrive(c, dt) {
+  const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz); c.rt = (c.rt || 0) - dt;
+  if (c.leave || c.dead || c.wall) { c.rs = 'follow'; return false; }
+  if (c.rs === 'follow') { if (c.rt <= 0 && POL.seen && d > 18 && d < 75 && Math.abs(_pAng(Math.atan2(dx, dz) - c.h)) < 0.6 && (d < 40 || polSegOnRoad(c.x, c.z, S.x, S.z))) { c.rs = 'hold'; c.rt = 1 + Math.random() * 0.6; PU.ev.swatHold = (PU.ev.swatHold || 0) + 1; } return false; }
+  if (c.rs === 'recover') { if (c.rt <= 0) { c.rs = 'follow'; c.rt = 3; } return false; }
+  const sp = Math.hypot(c.vx, c.vz), fx = Math.sin(c.h), fz = Math.cos(c.h);
+  if (c.rs === 'hold') { const k = Math.max(0, sp - 10 * dt) / (sp || 1); c.vx *= k; c.vz *= k; const e = _pAng(Math.atan2(dx, dz) - c.h); c.h += THREE.MathUtils.clamp(e, -0.9 * dt, 0.9 * dt); c.x += c.vx * dt; c.z += c.vz * dt; polWall(c, dt); c.v = sp * k; c.steer = THREE.MathUtils.clamp(e, -0.5, 0.5); c.siren = true;
+    if (c.rt <= 0) { const lead = Math.min(1.2, d / 30) * 0.6; c.tx = S.x + Math.sin(S.h) * S.v * lead; c.tz = S.z + Math.cos(S.h) * S.v * lead; c.rs = 'charge'; c.rt = 4; PU.ev.swatCharge = (PU.ev.swatCharge || 0) + 1; if (typeof audio !== 'undefined' && audio.thud) audio.thud(4); } return true; }
+  /* charge */
+  const e = _pAng(Math.atan2(c.tx - c.x, c.tz - c.z) - c.h); c.h += THREE.MathUtils.clamp(e, -0.22 * dt, 0.22 * dt); const nfx = Math.sin(c.h), nfz = Math.cos(c.h), nrx = Math.cos(c.h), nrz = -Math.sin(c.h);
+  const vf = Math.min(38 * (0.95 + 0.1 * (c.vk || 0.86) / 0.86) , c.vx * fx + c.vz * fz + 15 * dt), vl = (c.vx * nrx + c.vz * nrz) * Math.exp(-dt * 3);
+  c.vx = nfx * vf + nrx * vl; c.vz = nfz * vf + nrz * vl; c.x += c.vx * dt; c.z += c.vz * dt; polWall(c, dt); c.v = vf; c.steer = THREE.MathUtils.clamp(e, -0.12, 0.12);
+  const after = c.vx * nfx + c.vz * nfz; if (vf > 8 && after < vf * 0.5) { c.rs = 'recover'; c.rt = 2.5; c.stun = 1; PU.ev.swatWall = (PU.ev.swatWall || 0) + 1; return true; }   /* 壁に突っ込んだ */
+  if ((c.tx - c.x) * nfx + (c.tz - c.z) * nfz < -14 || c.rt <= 0) { c.rs = 'recover'; c.rt = 2.5; c.stun = 0.9; }   /* 行き過ぎた: すべりながら立て直す */
+  return true; }
 /* ---------- まいフレーム (police.js の policeUpdate の最後から) ---------- */
 function puUpdate(dt) {
   PU.t += dt; puProtos(); if (POL.star >= 3) puLoadAir('air.dat.wasm'); if (POL.star >= 5) puLoadAir('air5.dat.wasm'); if (PU.real && !PU.swapped) puSwapReal(); const W = puWant(), gy = groundAt(S.x, S.z);
@@ -29197,12 +29269,14 @@ function puUpdate(dt) {
   if ((PU.spT = (PU.spT || 0) - dt) <= 0) { PU.spT = 1; for (const k of ['drone', 'heli', 'milheli']) { const L = PU.air.filter(a => a.type === k && !a.leave); if (L.length < W[k]) { puAirAdd(k); break; } if (L.length > W[k]) L[L.length - 1].leave = true; } }
   if (W.tank && (PU.tankT -= dt) <= 0) { PU.tankT = 6; puTank(); }
   /* 地上の追っ手 (バン・トラック・戦車) が自分より後ろの 200m より遠くに5秒いたら引き上げさせる (前の方に出し直される) */
-  for (const c of POL.cars) { if (c.leave || c.dead || c.wall || !/^(van|mil|tank)$/.test(c.kind)) continue; const bx = c.x - S.x, bz = c.z - S.z; c.lagT = Math.hypot(bx, bz) > 200 && bx * Math.sin(S.h) + bz * Math.cos(S.h) < 0 ? (c.lagT || 0) + dt : 0; if (c.lagT > 5) { c.leave = true; c.siren = false; } }
+  for (const c of POL.cars) { if (c.leave || c.dead || c.wall || !/^(van|riot|swat|mil|tank)$/.test(c.kind)) continue; const bx = c.x - S.x, bz = c.z - S.z; c.lagT = Math.hypot(bx, bz) > 200 && bx * Math.sin(S.h) + bz * Math.cos(S.h) < 0 ? (c.lagT || 0) + dt : 0; if (c.lagT > 5) { c.leave = true; c.siren = false; } }
+  puSees(); if (typeof document !== 'undefined') puSpotHud(); const know = POL.seen || PU.spotT > PU.t - 1.5;   /* 位置が分かっている (見られている・無線) */
   for (const a of PU.air.slice()) {
     const drone = a.type === 'drone', vmax = drone ? 32 : 48; let tx, ty, tz;
     if (a.leave) { const ax = a.x - S.x, az = a.z - S.z, al = Math.hypot(ax, az) || 1; tx = a.x + ax / al * 200; tz = a.z + az / al * 200; ty = gy + 120; if (al > 600) { puAirRemove(a); continue; } }
-    else if (drone) { const sd = (a.k - 1) * 9, back = 12 + a.k * 4; tx = S.x - Math.sin(S.h) * back + Math.cos(S.h) * sd; tz = S.z - Math.cos(S.h) * back - Math.sin(S.h) * sd; ty = gy + 13 + a.k * 2.5 + Math.sin(PU.t * 1.3 + a.ph) * 0.6; }
-    else { a.ang += dt * (a.type === 'heli' ? 0.32 : -0.27); const r = a.type === 'heli' ? 48 : 70; tx = S.x + Math.sin(a.ang) * r + Math.sin(S.h) * S.v * 1.5; tz = S.z + Math.cos(a.ang) * r + Math.cos(S.h) * S.v * 1.5; ty = gy + (a.type === 'heli' ? 55 : 68); }
+    else if (drone && know) { const sd = (a.k - 1) * 9, back = 12 + a.k * 4; tx = S.x - Math.sin(S.h) * back + Math.cos(S.h) * sd; tz = S.z - Math.cos(S.h) * back - Math.sin(S.h) * sd; ty = gy + 13 + a.k * 2.5 + Math.sin(PU.t * 1.3 + a.ph) * 0.6; }
+    else if (drone) { a.ang = (a.ang || 0) + dt * 0.5; const r = 18 + a.k * 14, lg = groundAt(POL.seenX, POL.seenZ); tx = POL.seenX + Math.sin(a.ang + a.k * 2.1) * r; tz = POL.seenZ + Math.cos(a.ang + a.k * 2.1) * r; ty = lg + 26 + a.k * 3; }   /* 見失った: 最後に見えた所のまわりを高めに回って探す */
+    else { a.ang += dt * (a.type === 'heli' ? 0.32 : -0.27); const r = (a.type === 'heli' ? 48 : 70) * (know ? 1 : 1.6), cx = know ? S.x + Math.sin(S.h) * S.v * 1.5 : POL.seenX, cz = know ? S.z + Math.cos(S.h) * S.v * 1.5 : POL.seenZ; tx = cx + Math.sin(a.ang) * r; tz = cz + Math.cos(a.ang) * r; ty = gy + (a.type === 'heli' ? 55 : 68); }
     /* 速さ: 目標へ向かう速さ (近いほど遅く) に、ゆっくり合わせる */
     const ex = tx - a.x, ey = ty - a.y, ez = tz - a.z, el = Math.hypot(ex, ey, ez) || 1, sp = Math.min(vmax, el * (drone ? 1.6 : 0.9)), k = Math.min(1, dt * (drone ? 2.2 : 0.9));
     a.vx += (ex / el * sp - a.vx) * k; a.vy += (ey / el * sp - a.vy) * k; a.vz += (ez / el * sp - a.vz) * k; a.x += a.vx * dt; a.y += a.vy * dt; a.z += a.vz * dt;
@@ -29212,9 +29286,10 @@ function puUpdate(dt) {
     a.obj.position.set(a.x, a.y, a.z); a.obj.rotation.set(THREE.MathUtils.clamp(fwd * 0.012, -0.3, 0.3), a.h, THREE.MathUtils.clamp(-lat * 0.012, -0.3, 0.3), 'YXZ');   /* 進む向きへ前に傾く */
     if (drone) { for (const r of a.rot) if (r) r.rotation.y += dt * 60; const on = Math.sin(PU.t * 9 + a.ph) > 0; a.leds[0].visible = on; a.leds[1].visible = !on; }
     else { if (a.main) a.main.rotation.y += dt * 30; if (a.tail) a.tail.rotation.x += dt * 55; a.leds[0].visible = a.leds[1].visible = Math.sin(PU.t * 6 + a.ph) > 0.3;
-      if (a.beam) { const on = NIGHT > 0.3 && !a.leave; a.beam.material.opacity = on ? 0.06 + 0.08 * NIGHT : 0; if (on) { a.beam.visible = true; const L = Math.max(10, a.y - gy); a.beam.scale.set(1, L, 1);   /* 下を向いて、こちらの方へ傾ける */
+      if (a.beam) { const on = NIGHT > 0.3 && !a.leave; a.beam.material.opacity = on ? 0.02 + 0.025 * NIGHT : 0;   /* 光の筋は薄く (濃いと灰色の円すいに見えた) */ if (on) { a.beam.visible = true; const L = Math.max(10, a.y - gy); a.beam.scale.set(1, L, 1);   /* 下を向いて、こちらの方へ傾ける */
         _puV.set(S.x - a.x, gy - a.y, S.z - a.z).normalize(); a.obj.updateMatrixWorld(true); _puQ.copy(a.obj.quaternion).invert(); _puV.applyQuaternion(_puQ); a.beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), _puV); } else a.beam.visible = false; } }
   }
+  puSearch(dt);
   /* 戦車の砲塔と弾 */
   for (const c of POL.cars) if (c.kind === 'tank' && !c.leave) { puShoot(c, dt); puCrushStep(c, dt); }
   for (const s of PU.shells.slice()) if (puShellStep(s, dt)) { s.m.removeFromParent(); PU.shells.splice(PU.shells.indexOf(s), 1); }
@@ -29227,8 +29302,16 @@ function puSoundSrc() { const L = PU.snd || (PU.snd = []); L.length = 0;
   for (const c of POL.cars) if (c.kind === 'tank' && !c.leave) L.push(c);
   for (const a of PU.air) if (a.type !== 'drone') { a.kind = 'heli'; a.v = Math.hypot(a.vx, a.vz) + 3; L.push(a); }   /* ヘリは止まって見えてもアイドリングにしない */
   return L; }
-/* 空から見ている (ドローンが 70m 以内・ヘリが 250m 以内): 見失われない */
-function puSees() { for (const a of PU.air) { if (a.leave) continue; const d = Math.hypot(a.x - S.x, a.z - S.z); if (a.type === 'drone' ? d < 70 : d < 250) return true; } return false; }
+/* 空から見ている: ドローン 90m・ヘリ 250m 以内で、間に建物・アーケードの屋根・高架が無い (光線、0.2秒ごと)。見えている間は位置がパトカーへ伝わって集まって来る。
+   さえぎられると見失い、パトカー・空の追っ手は最後に見えた所へ向かう (ユーザー「ドローンで位置情報を把握して、パトカーが集まってくる」) */
+function puLos(a) { if (a.losT > PU.t) return a.los; a.losT = PU.t + 0.2; _puA.set(a.x, a.y - 0.6, a.z); _puV.set(S.x - a.x, S.y + 1.4 - a.y + 0.6, S.z - a.z); const L = _puV.length(); _puV.divideScalar(L || 1);
+  _puR.set(_puA, _puV); _puR.far = Math.max(0.1, L - 2); _puR.firstHitOnly = true; const h = _puR.intersectObjects(colliders, false)[0]; _puR.firstHitOnly = false; a.los = !h; return a.los; }
+function puSees() { let any = 0; for (const a of PU.air) { if (a.leave) continue; any = 1; const d = Math.hypot(a.x - S.x, a.z - S.z); if ((a.type === 'drone' ? d < 90 : d < 250) && puLos(a)) { PU.spotT = PU.t; PU.spot = 1; return true; } } PU.spot = any ? 0 : -1; return false; }
+function puSpotHud() {   /* 地図の下: 上空から見られているか */
+  if (!PU.hud) { const st = document.createElement('style'); st.textContent = `#puSpot{position:absolute;left:50%;transform:translateX(-50%);bottom:-22px;white-space:nowrap;font:600 11px var(--fn);padding:2px 8px;border-radius:9px;background:rgba(20,22,26,.72);color:#c9ccd2;opacity:0;transition:opacity .25s}#puSpot.on{opacity:1}#puSpot.spot{color:#ff6a5a}#puSpot i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:currentColor;vertical-align:0}#puSpot.spot i{animation:puBl .6s steps(2) infinite}@keyframes puBl{50%{opacity:.25}}`; document.head.appendChild(st);
+    const tr = document.getElementById('tr'); if (!tr) return; PU.hud = document.createElement('div'); PU.hud.id = 'puSpot'; PU.hud.innerHTML = '<i></i><span></span>'; tr.appendChild(PU.hud); }
+  const has = PU.air.some(a => !a.leave), sp = has && PU.spotT > PU.t - 0.3, k = !has ? '' : sp ? 'spot' : 'lost'; if (k === PU.hudK) return; PU.hudK = k;
+  PU.hud.classList.toggle('on', !!k); PU.hud.classList.toggle('spot', k === 'spot'); PU.hud.lastChild.textContent = k === 'spot' ? '上空から発見されている' : '上空: 見失っている'; }
 window.__pursuit = PU;
 
 /* ---------------- 画面の見た目 (ui.js): メニュー・運転中の表示・一時停止・選ぶ音 ----------------
