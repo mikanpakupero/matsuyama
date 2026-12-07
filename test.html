@@ -28073,7 +28073,7 @@ Object.assign(NET, { hostRoom: netHost, joinRoom: netJoin, leave: netLeave, go: 
    - 鬼ごっこの間はパトカーを止める (親が「パトカーも出す」を選んだ時だけ出す)。
    親は 0.5秒ごと (と変わった時) に 状態 (段階・残り秒・鬼・動けない秒・タッチできない秒・みんなの鬼の秒) を送る。子はそれを受けて、間は自分で数える。
    テスト: window.__oni (ONI)。tools/nettest.js oni */
-const ONI = { on: false, phase: '', left: 0, it: '', freeze: 0, cool: 0, tot: {}, gone: {}, names: {}, dur: 180, pol: false, polWas: null, sendT: 0, me: '', res: null, log: [] };
+const ONI = { see: {}, jit: {}, boost: null, on: false, phase: '', left: 0, it: '', freeze: 0, cool: 0, tot: {}, gone: {}, names: {}, dur: 180, pol: false, polWas: null, sendT: 0, me: '', res: null, log: [] };
 window.__oni = ONI;
 const ONI_COUNT = 3, ONI_FREEZE = 5, ONI_COOL = 3, ONI_MARGIN = 0.35;
 function oniLog(s) { ONI.log.push(s); if (ONI.log.length > 40) ONI.log.shift(); }
@@ -28096,7 +28096,7 @@ function oniApplyStart() {
   ONI.fx = S.x; ONI.fz = S.z; ONI.fh = S.h; oniBig('3'); oniLog('start it=' + ONI.it);
 }
 function oniApplyEnd() {
-  ONI.on = false; ONI.phase = 'end';
+  ONI.on = false; ONI.phase = 'end'; oniBoost(false);
   if (typeof POL !== 'undefined' && ONI.polWas !== null) { POL.on = ONI.polWas; ONI.polWas = null; }
   oniMarkers(); oniUI();
 }
@@ -28137,7 +28137,7 @@ function oniTouch() {
     if (o) { const d = Math.hypot(b.x - a.x, b.z - a.z); if (d < bd) { bd = d; best = id; } } }
   return best;
 }
-function oniTagged(old, nw) { oniLog('tag ' + old + '>' + nw); oniBig(nw === NET.id ? 'タッチされた！ 鬼になった' : old === NET.id ? 'タッチ！ 逃げろ' : oniName(nw) + ' が鬼'); try { audio.beep(nw === NET.id ? 440 : 880, 0.18); } catch (e) {} }
+function oniTagged(old, nw) { ONI.seeT = 0; oniLog('tag ' + old + '>' + nw); oniBig(nw === NET.id ? 'タッチされた！ 鬼になった' : old === NET.id ? 'タッチ！ 逃げろ' : oniName(nw) + ' が鬼'); try { audio.beep(nw === NET.id ? 440 : 880, 0.18); } catch (e) {} }
 /* ---- みんな: 毎フレーム (net.js の netFrame の後) ---- */
 { const _nf = netFrame; netFrame = function (dt) { _nf(dt); oniFrame(dt); }; }
 function oniFrame(dt) {
@@ -28147,7 +28147,26 @@ function oniFrame(dt) {
     else { if (ONI.phase === 'count') { const p = Math.ceil(ONI.left); ONI.left = Math.max(0, ONI.left - dt); const c = Math.ceil(ONI.left); if (c !== p && c > 0) oniBig(String(c)); }
       else if (ONI.phase === 'run') { ONI.left = Math.max(0, ONI.left - dt); ONI.freeze = Math.max(0, ONI.freeze - dt); ONI.cool = Math.max(0, ONI.cool - dt); if (ONI.it) ONI.tot[ONI.it] = (ONI.tot[ONI.it] || 0) + dt; } }
   }
+  oniBoost(ONI.on && ONI.phase === 'run' && ONI.it === NET.id);
+  if (ONI.on) for (const [id, P] of NET.players) if (P.tag && id !== NET.id && P.vis && Math.hypot(P.x - S.x, P.z - S.z) > 60) P.tag.visible = false;   /* 名前は壁を透けて見えるので、鬼ごっこの間は近い人だけ (遠くの居場所がわからないように) */
+  if ((ONI.seeT = (ONI.seeT || 0) - dt) <= 0) { ONI.seeT = 1; oniSee(); }   /* だいたいの向きと距離は1秒ごとに */
   oniMarkers(); if ((ONI.hudT = (ONI.hudT || 0) - dt) <= 0) { ONI.hudT = 0.1; oniHud(); }
+}
+/* 鬼は少し速い: 最高速・出力・発進を 1.09倍 (鬼が替わったら・終わったら戻す)。車を替えるなどで元の値が変わったら、その値を元にし直す */
+const ONI_K = 1.09;
+function oniBoost(on) {
+  const T = BUS_TUNE, B = ONI.boost;
+  if (on) { if (!B || Math.abs(T.vmax - B.vmax * ONI_K) > 1e-6) { ONI.boost = { vmax: T.vmax, power: T.power, accMax: T.accMax }; T.vmax *= ONI_K; T.power *= ONI_K; T.accMax *= ONI_K; } }
+  else if (B) { if (Math.abs(T.vmax - B.vmax * ONI_K) < 1e-6) { T.vmax = B.vmax; T.power = B.power; T.accMax = B.accMax; } ONI.boost = null; }
+}
+/* だいたいの向き (車の前を上に8方向) と距離 (50m 単位、50m 未満は「すぐ近く」)。1秒ごとに決め直す。地図の印もこの時の位置 (少しずらす) */
+const oniDist = d => d < 50 ? 'すぐ近く' : '約' + (Math.round(d / 50) * 50 >= 1000 ? (Math.round(d / 50) * 50 / 1000).toFixed(1) + 'km' : Math.round(d / 50) * 50 + 'm');
+function oniSee() {
+  ONI.see = {}; if (!ONI.on) return;
+  for (const [id, P] of NET.players) { if (id === NET.id || !P.vis) continue; const dx = P.x - S.x, dz = P.z - S.z, d = Math.hypot(dx, dz);
+    let a = Math.atan2(dx, dz) - S.h; a = Math.round(a / (Math.PI / 4)) * (Math.PI / 4);
+    const j = ONI.jit[id] || (ONI.jit[id] = [(Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50]); if (Math.random() < 0.15) ONI.jit[id] = [(Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50];
+    ONI.see[id] = { a, d, txt: oniDist(d), x: P.x + j[0], z: P.z + j[1] }; }
 }
 /* 動けない: 数えている間はみんな、スタートから5秒は鬼 (物理の後で毎回もとの場所に戻す) */
 function oniFrozen() { return ONI.on && (ONI.phase === 'count' || (ONI.phase === 'run' && ONI.it === NET.id && ONI.freeze > 0)); }
@@ -28156,8 +28175,8 @@ function oniFrozen() { return ONI.on && (ONI.phase === 'count' || (ONI.phase ===
 function oniMarkers() {
   const want = ONI.on && ONI.it ? ONI.it : null;
   if (!ONI.mk) { if (!want) return; const g = new THREE.Group(), m = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.06, 0.04), transparent: true, opacity: 0.38, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.9, 40, 16, 1, true), m); col.position.y = 20; g.add(col);
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 40, 8, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.2, 0.12), transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })); core.position.y = 20; g.add(core);
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.9, 12, 16, 1, true), m); col.position.y = 6;   /* 低め (高いと建物の上から見えて、逃げる人に鬼の居場所がわかる) */ g.add(col);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 12, 8, 1, true), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 0.2, 0.12), transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })); core.position.y = 6; g.add(core);
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.75, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.12, 0.08), toneMapped: false })); g.add(ball); g.userData.ball = ball; g.userData.col = col;
     g.renderOrder = 5; scene.add(g); ONI.mk = g; }
   const g = ONI.mk; if (!want) { g.visible = false; return; }
@@ -28172,8 +28191,15 @@ function oniMarkers() {
 function oniMini() {
   if (!NET.on || !miniImg) return; const W = ui.mini.width, H = ui.mini.height, sc = miniImg.width / (AX1 - AX0), z = 1.6, R = W / 2 - 8;
   mctx.save(); mctx.translate(W / 2, H / 2); mctx.rotate(Math.PI + S.h);
-  for (const [id, P] of NET.players) { if (id === NET.id || !P.vis) continue; let X = (P.x - S.x) * sc * z, Z = (P.z - S.z) * sc * z; const d = Math.hypot(X, Z); if (d > R) { X *= R / d; Z *= R / d; }   /* 遠い人は縁に */
-    const it = ONI.on && ONI.it === id; mctx.fillStyle = it ? '#ff2a1a' : '#ffffff'; mctx.strokeStyle = '#000'; mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(X, Z, it ? 11 : 7, 0, 7); mctx.fill(); mctx.stroke(); }
+  for (const [id, P] of NET.players) { if (id === NET.id || !P.vis) continue;
+    const it = ONI.on && ONI.it === id;
+    if (ONI.on && ONI.it !== NET.id && it) continue;   /* 逃げる人の地図には鬼を出さない (距離だけ) */
+    if (ONI.on && ONI.it === NET.id) { const q = ONI.see[id]; if (!q) continue;   /* 鬼の地図: だいたいの所にぼやけた丸 */
+      let X = (q.x - S.x) * sc * z, Z = (q.z - S.z) * sc * z; const d = Math.hypot(X, Z), r = 40 * sc * z; if (d > R) { X *= R / d; Z *= R / d; }
+      const g = mctx.createRadialGradient(X, Z, 0, X, Z, r); g.addColorStop(0, 'rgba(255,236,120,0.95)'); g.addColorStop(0.55, 'rgba(255,236,120,0.55)'); g.addColorStop(1, 'rgba(255,236,120,0)');   /* 航空写真の上でも見える黄色っぽい白 */
+      mctx.fillStyle = g; mctx.beginPath(); mctx.arc(X, Z, r, 0, 7); mctx.fill(); continue; }
+    let X = (P.x - S.x) * sc * z, Z = (P.z - S.z) * sc * z; const d = Math.hypot(X, Z); if (d > R) { X *= R / d; Z *= R / d; }   /* 遠い人は縁に */
+    mctx.fillStyle = it ? '#ff2a1a' : '#ffffff'; mctx.strokeStyle = '#000'; mctx.lineWidth = 2; mctx.beginPath(); mctx.arc(X, Z, it ? 11 : 7, 0, 7); mctx.fill(); mctx.stroke(); }
   mctx.restore();
   if (ONI.on && ONI.it === NET.id) { mctx.strokeStyle = '#ff2a1a'; mctx.lineWidth = 6; mctx.beginPath(); mctx.arc(W / 2, H / 2, W / 2 - 4, 0, 7); mctx.stroke(); }   /* 自分が鬼: 地図の縁を赤く */
 }
@@ -28234,8 +28260,9 @@ function oniHud() {
   let s = `<div class="left">${ph === 'count' ? 'まもなく' : '残り ' + oniFmt(ONI.left)}</div>`;
   s += `<div class="who${meIt ? ' me' : ''}">${meIt ? 'あなたが鬼' + (ph === 'run' && ONI.freeze > 0 ? ` (あと ${Math.ceil(ONI.freeze)}秒 動けない)` : ONI.cool > 0 ? ` (あと ${Math.ceil(ONI.cool)}秒 タッチできない)` : '') : '鬼: ' + oniEsc(oniName(ONI.it)) + (ph === 'run' && ONI.freeze > 0 ? ` (あと ${Math.ceil(ONI.freeze)}秒 動けない)` : '')}</div>`;
   s += `<div class="mine">自分が鬼だった時間 ${(ONI.tot[NET.id] || 0).toFixed(1)}秒</div><div class="others">`;
-  for (const [id, P] of NET.players) { if (id === NET.id) continue; const dx = P.x - S.x, dz = P.z - S.z, d = Math.hypot(dx, dz), a = Math.atan2(dx, dz) - S.h;   /* 向き: 自分の前が上 */
-    s += `<span class="${ONI.it === id ? 'it' : ''}"><svg viewBox="0 0 20 20" style="transform:rotate(${(-a).toFixed(2)}rad)"><path d="M10 2 L17 17 L10 13 L3 17 Z" fill="currentColor"/></svg>${oniEsc(P.name)} ${d < 1000 ? Math.round(d) + 'm' : (d / 1000).toFixed(1) + 'km'}</span>`; }
+  if (meIt) { for (const [id, P] of NET.players) { if (id === NET.id) continue; const q = ONI.see[id]; if (!q) continue;   /* 鬼: 逃げる人のだいたいの向き (8方向) と距離 */
+      s += `<span><svg viewBox="0 0 20 20" style="transform:rotate(${(-q.a).toFixed(3)}rad)"><path d="M10 2 L17 17 L10 13 L3 17 Z" fill="currentColor"/></svg>${oniEsc(P.name)} ${q.txt}</span>`; } }
+  else { const q = ONI.see[ONI.it]; if (q && ph === 'run') s += `<span class="it">鬼まで ${q.txt}</span>`; }   /* 逃げる人: 鬼までの距離だけ (向きは出さない) */
   h.innerHTML = s + '</div>';
 }
 const oniEsc = s => String(s).replace(/[<&>"]/g, c => ({ '<': '&lt;', '&': '&amp;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -28256,9 +28283,11 @@ function oniResults() {
 { const _nl = netLeave; netLeave = function (q) { const was = ONI.on; _nl(q); if (was) { oniApplyEnd(); ONI.phase = ''; } ONI.tot = {}; oniUI(); }; }
 /* 部屋の画面ができたら鬼ごっこの欄も足す。netUI のたびに表示を合わせる */
 { const _nu = netUI; netUI = function () { _nu(); try { oniUI(); } catch (e) {} }; }
+/* 右上の部屋の表示: 鬼ごっこの間は人の名前と正しい距離を出さない (上の表示のだいたいの距離だけ) */
+{ const _nh = netHud; netHud = function () { _nh(); if (!ONI.on) return; const h = $('netHud'); if (h && NET.on) h.innerHTML = `<b>部屋 ${NET.code}</b> · 鬼ごっこ中`; }; }
 /* テスト用 */
 ONI.test = { start: (m, p) => oniStart(m, p), place: (x, z, h) => { S.x = x; S.z = z; if (h !== undefined) S.h = h; S.v = 0; S.y = groundAt(x, z); ONI.fx = x; ONI.fz = z; ONI.fh = S.h; }, me: () => ({ x: S.x, z: S.z, h: S.h }),
-  st: () => ({ on: ONI.on, ph: ONI.phase, left: +ONI.left.toFixed(1), it: ONI.it, me: NET.id, fz: +ONI.freeze.toFixed(1), cool: +ONI.cool.toFixed(1), tot: ONI.tot, res: ONI.res, pol: typeof POL !== 'undefined' ? POL.on : null }) };
+  st: () => ({ tune: [BUS_TUNE.vmax, BUS_TUNE.power, BUS_TUNE.accMax].map(v => +v.toFixed(3)), boost: !!ONI.boost, hud: ($('oniHud') || {}).textContent || '', see: Object.fromEntries(Object.entries(ONI.see).map(([k, q]) => [k, { a: +(q.a * 180 / Math.PI).toFixed(0), txt: q.txt }])), on: ONI.on, ph: ONI.phase, left: +ONI.left.toFixed(1), it: ONI.it, me: NET.id, fz: +ONI.freeze.toFixed(1), cool: +ONI.cool.toFixed(1), tot: ONI.tot, res: ONI.res, pol: typeof POL !== 'undefined' ? POL.on : null }) };
 
 /* ---------------- お堀の水面 (moat.js) ----------------
    ストリートビュー 2025 (2〜6月)・航空写真で見たお堀:
