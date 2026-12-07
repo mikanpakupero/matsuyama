@@ -15754,12 +15754,14 @@ function waterCut(polys) {
   /* 外形の中を上から下へ撃って、当たった面の材質を集める (水面・壁・木などは除く) */
   const rc = new THREE.Raycaster(), dn = new THREE.Vector3(0, -1, 0), o = new THREE.Vector3(), mats = new Set(), cs = new Set(colliders);
   /* 撃つ相手を、外形の範囲に掛かる物だけにする。街じゅうにまとめた大きい形 (道路・歩道など) は三角形を1つずつ調べると何百万回になり、読み込みが2分ほど延びていた → その間だけ BVH (three-mesh-bvh) を作って速く調べ、終わったら捨てる */
-  const cand = [], tmpBvh = [], wb = new THREE.Box3(); scene.updateMatrixWorld(true);
+  const cand = [], cb = [], tmpBvh = [], wb = new THREE.Box3(); scene.updateMatrixWorld(true);
   scene.traverse(q => { if (!q.isMesh || q.isInstancedMesh || q.userData.water || cs.has(q) || !q.geometry || !q.geometry.attributes.position || !q.layers.test(rc.layers)) return; const g = q.geometry; if (!g.boundingBox) g.computeBoundingBox(); wb.copy(g.boundingBox).applyMatrix4(q.matrixWorld);
-    if (wb.max.x < x0 || wb.min.x > x1 || wb.max.z < z0 || wb.min.z > z1) return; cand.push(q); if (!g.boundsTree && g.computeBoundsTree && (g.index ? g.index.count : g.attributes.position.count) > 3000) { try { g.computeBoundsTree(); tmpBvh.push(g); } catch (e) {} } });
+    if (wb.max.x < x0 || wb.min.x > x1 || wb.max.z < z0 || wb.min.z > z1) return; cand.push(q); cb.push(q.isSkinnedMesh || g.morphAttributes.position ? null : [wb.min.x - 0.01, wb.max.x + 0.01, wb.min.y - 0.01, wb.max.y + 0.01, wb.min.z - 0.01, wb.max.z + 0.01]); });
+  /* 一時 BVH は光線が箱に掛かる物だけ作る (前は外形の範囲に掛かる大きい物を全部作っていた。光線の相手も箱に掛かる物だけ、結果は同じ) */
+  const near = (x, z, ya, yb) => { const L = []; for (let c = 0; c < cand.length; c++) { const b = cb[c]; if (b && (x < b[0] || x > b[1] || z < b[4] || z > b[5] || b[3] < ya || b[2] > yb)) continue; const q = cand[c], g = q.geometry; if (!g.boundsTree && g.computeBoundsTree && (g.index ? g.index.count : g.attributes.position.count) > 3000) { try { g.computeBoundsTree(); tmpBvh.push(g); } catch (e) {} } L.push(q); } return L; };
   for (const P of polys) for (let i = 0; i + 1 < P.length; i++) for (let k = 0; k < 4; k++) { const j = (i + 2 + k) % (P.length - 1); const x = (P[i][0] + P[j][0]) / 2, z = (P[i][1] + P[j][1]) / 2; if (!inPoly(x, z, P)) continue;
     const gy = groundAt(x, z); rc.set(o.set(x, gy + 3, z), dn); rc.far = 4;
-    for (const h of rc.intersectObjects(cand, false)) { const q = h.object; if (q.isInstancedMesh || q.userData.water || cs.has(q) || !q.isMesh) continue; if (h.point.y > gy + 0.8 || h.point.y < gy - 0.8) continue;
+    for (const h of rc.intersectObjects(near(x, z, gy - 1, gy + 3), false)) { const q = h.object; if (q.isInstancedMesh || q.userData.water || cs.has(q) || !q.isMesh) continue; if (h.point.y > gy + 0.8 || h.point.y < gy - 0.8) continue;
       for (const m of Array.isArray(q.material) ? q.material : [q.material]) if (m) mats.add(m); } }
   for (const g of tmpBvh) g.boundsTree = null;
   for (const m of mats) { if (m.userData.wCut || m.isShaderMaterial) continue; m.userData.wCut = true; const prev = m.onBeforeCompile, key = m.customProgramCacheKey ? m.customProgramCacheKey.bind(m) : null;
@@ -29031,6 +29033,9 @@ function polDrive(c, dt, i) {
 }
 /* 建物: 進む向きに光線を当て、壁の手前で止めて壁に沿ってすべらせる (バスと同じ colliders) */
 const _pwR = new THREE.Raycaster(), _pwO = new THREE.Vector3(), _pwD = new THREE.Vector3(); _pwR.firstHitOnly = true;
+/* パトカーから自分の車が見えるか (間に建物が無いか)。0.25秒ごとに決め直す */
+function polLos(c, d) { if (c.losT > POL.t) return c.los; c.losT = POL.t + 0.25; _pwO.set(c.x, c.y + 1.5, c.z); _pwD.set(S.x - c.x, (S.y || 0) - c.y, S.z - c.z).normalize(); _pwR.set(_pwO, _pwD); _pwR.far = Math.max(0.1, d - 2.5);
+  return c.los = !_pwR.intersectObjects(colliders, false)[0]; }
 function polWall(c, dt) {
   const sp = Math.hypot(c.vx, c.vz); if (sp < 0.3) return; const ux = c.vx / sp, uz = c.vz / sp, fwd = ux * Math.sin(c.h) + uz * Math.cos(c.h), reach = Math.abs(fwd) * c.hl + Math.sqrt(Math.max(0, 1 - fwd * fwd)) * c.hw + 0.3;
   _pwO.set(c.x + Math.sin(c.h) * c.zc, c.y + 0.8, c.z + Math.cos(c.h) * c.zc); _pwD.set(ux, 0, uz); _pwR.set(_pwO, _pwD); _pwR.far = reach + sp * dt + 0.5;
@@ -29181,13 +29186,14 @@ function policeUpdate(dt) {
     POL.ms = performance.now() - t0; return; }
   dmgScan(dt); dmgHud(); polCrimes(dt);
   /* 見られているか: 近いパトカー (60m 以内で前を向いている or 25m 以内) */
-  let seen = false; for (const c of POL.cars) { if (c.leave || c.wall || c.dead) continue; const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz); if (d < 90 || d < 120 && (dx * Math.sin(c.h) + dz * Math.cos(c.h)) / d > 0.2) { seen = true; break; } }
+  /* 建物の向こうは見えない (qa 9周目: 90m 以内なら壁越しでも見えていて逃げ切れなかった)。20m 以内は見える。アーケードの屋根の下は外のパトカーから見えない (入って来られない) */
+  const arcIn = typeof puArcade === 'function' && puArcade(); let seen = false; for (const c of POL.cars) { if (c.leave || c.wall || c.dead) continue; const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz); if (d < 20 || !arcIn && (d < 90 || d < 120 && (dx * Math.sin(c.h) + dz * Math.cos(c.h)) / d > 0.2) && polLos(c, d)) { seen = true; break; } }
   if (POL.star > 0 && POL.t - (POL.starT || 0) < 10) seen = true; if (!seen && POL.star > 0 && puSees()) seen = true;   /* ドローン・ヘリが空から見ている */   /* 星が付いた (増えた) 直後 10秒は場所が無線で伝わっている */
   POL.seen = seen; if (seen) { POL.seenX = S.x; POL.seenZ = S.z; POL.seenH = S.h; POL.seenV = Math.abs(S.v); POL.lostT = 0; for (const c of POL.cars) c.sx = c.sz = undefined;
     if (POL.search) { POL.search = false; POL.ev.found = (POL.ev.found || 0) + 1; polMsg('発見された！', 1.6); POL.starT = POL.t; } }   /* 捜索中に見つかった: 無線で全車に (近くへ出し直しも) */
   else { POL.lostT += dt; if (POL.star > 0 && POL.lostT > 2.5 && !POL.search) polSearchStart(); if (POL.search) POL.ev.search = +((POL.ev.search || 0) + dt).toFixed(2); }
   /* 手配度が下がる: 見られていない時間が続くと星が1つずつ減る。星が無いうちは何もしなければ少しずつ減る */
-  if (POL.star > 0) { const need = 12 + POL.star * 4; if (POL.lostT > need) { POL.star--; POL.lostT = 0; POL.heat = POL.star ? POL.TH[POL.star - 1] : 0; if (POL.star === 0) { POL.search = false; POL.ev.gaveup = (POL.ev.gaveup || 0) + 1; polMsg('捜索打ち切り — 逃げ切った！', 2.6, true); for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; } } } }
+  if (POL.star > 0) { const need = 10 + POL.star * 3; if (POL.lostT > need) { POL.star--; POL.lostT = 0; POL.heat = POL.star ? POL.TH[POL.star - 1] : 0; if (POL.star === 0) { POL.search = false; POL.ev.gaveup = (POL.ev.gaveup || 0) + 1; polMsg('捜索打ち切り — 逃げ切った！', 2.6, true); for (const c of POL.cars) { c.leave = true; c.wall = false; c.siren = false; c.path = null; } } } }
   else POL.heat = Math.max(0, POL.heat - dt * 10000);   /* 星が付く前: 1秒に 1万円ずつ忘れる */
   if (POL.star !== POL.lastStar) { if (POL.star > (POL.lastStar || 0)) { POL.starT = POL.t; POL.spawnT = Math.min(POL.spawnT, 0); } POL.lastStar = POL.star; }
   /* 台数を合わせる: 足りなければ遠くに出す (0.8秒に1台まで) */
@@ -29214,9 +29220,9 @@ function policeUpdate(dt) {
     if ((c.leave && d > 220) || d > 520 || c.dead && d > 90 || c.farT > 6) polRemove(c); else polVisual(c, dt); }
   polYield(dt);
   /* 確保: ほぼ止まっていて、パトカーに囲まれている */
-  const cr = onCarriageway(S.x, S.z, 0.5) ? 11 : 26; let close = 0; for (const c of POL.cars) if (!c.leave && !c.dead && Math.hypot(c.x - S.x, c.z - S.z) < cr) close++;   /* 歩道・空き地に止まった: パトカーは車道から近くまで (降りて行く距離) */
+  const cr = onCarriageway(S.x, S.z, 0.5) || arcIn ? 11 : 26; let close = 0; for (const c of POL.cars) if (!c.leave && !c.dead && Math.hypot(c.x - S.x, c.z - S.z) < cr) close++;   /* 歩道・空き地に止まった: パトカーは車道から近くまで (降りて行く距離) */
   if (POL.star > 0 && Math.abs(S.v) < 1.6 && close >= Math.min(2, POL.MAXC[POL.star])) POL.bustT += dt; else POL.bustT = Math.max(0, POL.bustT - dt * 2);
-  if (POL.bustT > 2.5) { POL.busted = 3.2; POL.bustT = 0; POL.ev.bust = (POL.ev.bust || 0) + 1; polMsg('確保', 3, true); }
+  if (POL.bustT > 4) { POL.busted = 3.2;   /* 4秒止まったまま囲まれたら (2.5秒ではぶつかって止まった直後に捕まっていた、qa 9周目) */ POL.bustT = 0; POL.ev.bust = (POL.ev.bust || 0) + 1; polMsg('確保', 3, true); }
   puUpdate(dt); polSirens(dt); polLights(); polHud();
   const ms = performance.now() - t0; POL.ms = ms; POL.msMax = Math.max(POL.msMax * 0.995, ms);
 }
@@ -29583,7 +29589,7 @@ function puUpdate(dt) {
   for (const c of POL.cars) { if (c.leave || c.dead || c.wall || !/^(van|riot|swat|mil|tank)$/.test(c.kind)) continue; const bx = c.x - S.x, bz = c.z - S.z; c.lagT = Math.hypot(bx, bz) > 200 && bx * Math.sin(S.h) + bz * Math.cos(S.h) < 0 ? (c.lagT || 0) + dt : 0; if (c.lagT > 5) { c.leave = true; c.siren = false; } }
   puSees(); if (typeof document !== 'undefined') puSpotHud(); const know = POL.seen || PU.spotT > PU.t - 1.5;   /* 位置が分かっている (見られている・無線) */
   for (const a of PU.air.slice()) {
-    const drone = a.type === 'drone', vmax = drone ? 32 : 48; let tx, ty, tz;
+    const drone = a.type === 'drone', vmax = drone ? 26 : a.type === 'heli' ? 34 : 48;   /* ドローン 94km/h・警察のヘリ 122km/h: バスの最高速 (130km/h) で走り続ければ離せる (qa 9周目) */ let tx, ty, tz;
     if (a.leave) { const ax = a.x - S.x, az = a.z - S.z, al = Math.hypot(ax, az) || 1; tx = a.x + ax / al * 200; tz = a.z + az / al * 200; ty = gy + 120; if (al > 600) { puAirRemove(a); continue; } }
     else if (drone && know) { const sd = (a.k - 1) * 9, back = 12 + a.k * 4; tx = S.x - Math.sin(S.h) * back + Math.cos(S.h) * sd; tz = S.z - Math.cos(S.h) * back - Math.sin(S.h) * sd; ty = gy + 13 + a.k * 2.5 + Math.sin(PU.t * 1.3 + a.ph) * 0.6; }
     else if (drone) { a.ang = (a.ang || 0) + dt * 0.5; const r = 18 + a.k * 14, lg = groundAt(POL.seenX, POL.seenZ); tx = POL.seenX + Math.sin(a.ang + a.k * 2.1) * r; tz = POL.seenZ + Math.cos(a.ang + a.k * 2.1) * r; ty = lg + 26 + a.k * 3; }   /* 見失った: 最後に見えた所のまわりを高めに回って探す */
@@ -29622,7 +29628,7 @@ function puLos(a) { if (a.losT > PU.t) return a.los; a.losT = PU.t + 0.2; _puA.s
 function puArcade() { if (!PU.arc) { PU.arc = []; for (const a of (typeof G !== 'undefined' && G && G.arcs) || []) { const w = /大街道/.test(a[0]) ? 6.5 : /銀天街/.test(a[0]) ? 4.6 : /道後温泉商店街/.test(a[0]) ? 4 : 0, p = a[1]; if (!w || (p[0] === p[p.length - 2] && p[1] === p[p.length - 1])) continue; for (let i = 0; i + 3 < p.length; i += 2) PU.arc.push([p[i], p[i + 1], p[i + 2], p[i + 3], w]); } }
   if (PU.arcT > PU.t) return PU.arcIn; PU.arcT = PU.t + 0.2; let r = false; for (const [x1, z1, x2, z2, w] of PU.arc) { const dx = x2 - x1, dz = z2 - z1, t = THREE.MathUtils.clamp(((S.x - x1) * dx + (S.z - z1) * dz) / (dx * dx + dz * dz || 1), 0, 1); if (Math.hypot(x1 + dx * t - S.x, z1 + dz * t - S.z) < w) { r = true; break; } }
   if (r && typeof arcadeCrossing === 'function' && arcadeCrossing(S.x, S.z, true)) r = false; return PU.arcIn = r; }
-function puSees() { let any = 0; for (const a of PU.air) { if (a.leave) continue; any = 1; const d = Math.hypot(a.x - S.x, a.z - S.z); if ((a.type === 'drone' ? d < 90 : d < 250) && puLos(a)) { PU.spotT = PU.t; PU.spot = 1; return true; } } PU.spot = any ? 0 : -1; return false; }
+function puSees() { let any = 0; for (const a of PU.air) { if (a.leave) continue; any = 1; const d = Math.hypot(a.x - S.x, a.z - S.z); if ((a.type === 'drone' ? d < 75 : d < 170) && puLos(a)) { PU.spotT = PU.t; PU.spot = 1; return true; } } PU.spot = any ? 0 : -1; return false; }
 function puSpotHud() {   /* 地図の下: 上空から見られているか */
   if (!PU.hud) { const st = document.createElement('style'); st.textContent = `#puSpot{position:absolute;left:50%;transform:translateX(-50%);bottom:-22px;white-space:nowrap;font:600 11px var(--fn);padding:2px 8px;border-radius:9px;background:rgba(20,22,26,.72);color:#c9ccd2;opacity:0;transition:opacity .25s}#puSpot.on{opacity:1}#puSpot.spot{color:#ff6a5a}#puSpot i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:currentColor;vertical-align:0}#puSpot.spot i{animation:puBl .6s steps(2) infinite}@keyframes puBl{50%{opacity:.25}}`; document.head.appendChild(st);
     const tr = document.getElementById('tr'); if (!tr) return; PU.hud = document.createElement('div'); PU.hud.id = 'puSpot'; PU.hud.innerHTML = '<i></i><span></span>'; tr.appendChild(PU.hud); }
