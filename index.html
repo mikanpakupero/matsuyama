@@ -6347,7 +6347,7 @@ function physics(dt) {
   bodyPushOut();
   if (!(window.__rgFree && window.__rgFree(S.x, S.z))) { S.x = Math.max(AX0 + 5, Math.min(AX1 - 5, S.x)); S.z = Math.max(AZ0 + 5, Math.min(AZ1 - 5, S.z)); }   /* 地図の外の道 (region.js) の上は出てよい */
   const gy = driveAt(S.x, S.z);   /* 描いている路面の高さ (driveAt) */
-  S.yv += (gy - S.y) * 60 * dt - S.yv * 10 * dt; S.y += S.yv * dt; if (S.y < gy - 0.05) { S.y = gy; S.yv = 0; }
+  if (!(typeof puAir === 'function' && puAir(dt, gy))) { S.yv += (gy - S.y) * 60 * dt - S.yv * 10 * dt; S.y += S.yv * dt; if (S.y < gy - 0.05) { S.y = gy; S.yv = 0; } }   /* 戦車の弾で飛ばされている間は落とす (pursuit.js) */
 }
 function updateCarVisual(dt) {
   car.position.set(S.x, S.y, S.z);
@@ -6394,7 +6394,7 @@ function updateCarVisual(dt) {
   const pitch0 = Math.atan2(behind - ahead, AXF - AXR), roll0 = Math.atan2(left - right, 2.0), gk = 1 - Math.exp(-ddt / 0.12);   /* 路面の傾きはなめらかに追う (路面のつなぎ目の小さな段差で車体がガタガタしないように) */
   SU.gp = SU.gp === undefined ? pitch0 : SU.gp + (pitch0 - SU.gp) * gk; SU.gr = SU.gr === undefined ? roll0 : SU.gr + (roll0 - SU.gr) * gk; const pitch = SU.gp, roll = SU.gr;
   car.position.y = Math.max(S.y, (ahead + behind) / 2);
-  car.rotation.set(pitch, S.h + (S.beta || 0), roll, 'YXZ');   /* ドリフト中は車体を進む向きより内側へ振る (S.beta) */
+  car.rotation.set(pitch + (S.air ? S.air.p : 0), S.h + (S.beta || 0), roll + (S.air ? S.air.r : 0), 'YXZ'); if (S.air && typeof puAirVis === 'function') puAirVis(car);   /* ドリフト中は車体を進む向きより内側へ振る (S.beta) */
   /* 車輪ごとの上下: 車体は4輪の下の高さの平均の面に置くので、ねじれた路面 (坂の交差点) では1輪が浮いたり沈んだりする。車輪ごとに ±0.3m まで上下させて、その下の路面に付ける */
   { car.updateMatrixWorld(true); for (const w of car.userData.wheels || []) { if (w.y0 === undefined) w.y0 = w.piv.position.y; w.piv.position.y = w.y0; w.piv.updateMatrixWorld(true); w.piv.getWorldPosition(_whV);
       const want = Math.max(driveAt(_whV.x, _whV.z), groundAt(_whV.x, _whV.z) + swLift(_whV.x, _whV.z)) + (w.r || 0.48); w.piv.position.y = w.y0 + THREE.MathUtils.clamp(want - _whV.y, -0.3, 0.3); } }
@@ -28323,7 +28323,7 @@ function dmgPrice(it) {
   return K.mat === 'plastic' ? 60000 : 40000;   /* ベンチ・鉢 / 車止め・ポール */
 }
 function dmgCarCost(R, cap) { if (!R) return 0; const d = R.dent || {}; return Math.min(cap, ((d.F || 0) + (d.B || 0) + (d.L || 0) + (d.R || 0)) * 2000000 + Object.keys(R.took || {}).length * 150000 + (R.cracks || 0) * 80000); }
-function dmgAdd(y) { if (!(y > 0)) return; y = Math.round(y / 1000) * 1000; DMG.yen += y; polHeat(y, 'dmg'); }   /* 手配度も同じ額だけ上がる (車をぶつけても・パトカーでも、星5まで) */
+function dmgAdd(y, quiet) { if (!(y > 0)) return; y = Math.round(y / 1000) * 1000; DMG.yen += y; if (!quiet) polHeat(y, 'dmg'); }   /* quiet: 戦車の弾・踏みつぶし (被害額だけ、手配度には入れない) */   /* 手配度も同じ額だけ上がる (車をぶつけても・パトカーでも、星5まで) */
 function dmgBase() { const W = typeof WC !== 'undefined' && WC.n ? WC.n : {}; return { hole: W.hole || 0, glass: W.glass || 0, dent: W.dent || 0, chip: W.chip || 0, hf: typeof HF !== 'undefined' ? HF.n : 0 }; }
 function dmgReset() { DMG.yen = 0; DMG.base = dmgBase(); DMG.car = new WeakMap(); DMG.cnt.clear(); if (typeof HIT !== 'undefined') for (const it of HIT.down) DMG.cnt.add(it); dmgHud(); }
 function dmgScan(dt) {
@@ -28334,12 +28334,12 @@ function dmgScan(dt) {
   /* 柵 (1区間)・建物: 穴 (面積)・割れた窓・へこみ・欠け */
   const B = dmgBase(), b0 = DMG.base;
   if (B.hf > b0.hf) dmgAdd((B.hf - b0.hf) * 60000);
-  if (B.hole > b0.hole && typeof WC !== 'undefined') { const n = Math.min(B.hole - b0.hole, WC.holes.length); for (const H of WC.holes.slice(-n)) dmgAdd(Math.min(3000000, Math.PI * (H.r || 1) ** 2 * (H.kind === 'wood' ? 40000 : 80000))); }   /* 壁の穴: 広さ × 4万 (木)・8万 (コンクリート)、1つ 300万まで (前は1回当てるだけで 800万近くになり、星が早く上がりすぎた) */
+  if (B.hole > b0.hole && typeof WC !== 'undefined') { const n = Math.min(B.hole - b0.hole, WC.holes.length); for (const H of WC.holes.slice(-n)) dmgAdd(Math.min(3000000, Math.PI * (H.r || 1) ** 2 * (H.kind === 'wood' ? 40000 : 80000)), H.pu || (typeof puQuietAt === 'function' && H.O && puQuietAt(H.O))); }   /* 壁の穴: 広さ × 4万 (木)・8万 (コンクリート)、1つ 300万まで (前は1回当てるだけで 800万近くになり、星が早く上がりすぎた) */
   if (B.glass > b0.glass) dmgAdd((B.glass - b0.glass) * 60000); if (B.dent > b0.dent) dmgAdd((B.dent - b0.dent) * 30000); if (B.chip > b0.chip) dmgAdd((B.chip - b0.chip) * 8000);
   DMG.base = B;
   /* 一般車: へこみ・外れた部品・割れたガラス (車ごとに増えた分)、はね飛ばした車は全損 */
   for (const o of traffic) { const R = o.obj && o.obj.userData.crash, cap = o.bus ? 15000000 : o.heavy ? 6000000 : 2500000; if (!R && !o.fly) continue;
-    const prev = DMG.car.get(o) || 0, now = o.fly ? cap : Math.max(prev, dmgCarCost(R, cap)); if (now > prev) { if (Math.hypot(o.x - S.x, o.z - S.z) < 10) dmgAdd(now - prev); DMG.car.set(o, now); } }   /* 自分の車の近く (10m) で壊れた分だけ (パトカーが一般車に当たった分は数えない) */
+    const prev = DMG.car.get(o) || 0, now = o.fly ? cap : Math.max(prev, dmgCarCost(R, cap)); if (now > prev) { if (o.puQ) dmgAdd(now - prev, true); else if (Math.hypot(o.x - S.x, o.z - S.z) < 10) dmgAdd(now - prev); DMG.car.set(o, now); } }   /* 自分の車の近く (10m) で壊れた分だけ (パトカーが一般車に当たった分は数えない) */
 }
 function dmgFmt(y) { return '¥' + Math.round(y).toLocaleString('ja-JP'); }
 function dmgHud() {
@@ -28652,6 +28652,7 @@ function polCollide(c) {
       /* 横から当てられた: バスの向きが少し振られる */
       const lat = nx * BB.rx + nz * BB.rz; if (Math.abs(lat) > 0.6 && imp > 2) S.h -= Math.sign(lat) * Math.sign(ah >= 0 ? 1 : -1) * Math.min(0.12, imp * 0.008);
       if (c.role === 'pit' && Math.abs(lat) > 0.5 && ah < -BB.hl * 0.25 && !(c.pitHit > POL.t - 2)) { c.pitHit = POL.t; S.h += Math.sign(lat) * Math.min(0.45, 0.2 + Math.abs(S.v) * 0.012); S.v *= 0.72; POL.pitN = (POL.pitN || 0) + 1; POL.ev.pit = POL.pitN; c.role = 'tail'; c.tailT = 0; }   /* PIT: 後ろの角を横から押されて回る */
+      if (c.armor && imp > 3 && typeof puKnock === 'function') puKnock(-nx, -nz, 2 + imp * 0.5, Math.min(1, imp / 12));   /* 戦車に当たる・当てられる: 押し出されて跳ねる (壊れて止まらない) */
       if (imp > 2.5) { bump = Math.min(1, imp / 16); S.jolt = Math.max(S.jolt || 0, Math.min(1, imp / 12)); audio.thud(imp);
         const hx = (pcx + bcx) / 2 + nx * 0, hz = (pcz + bcz) / 2; if (typeof hitSpark === 'function' && !(c.spT > POL.t - 0.3)) { c.spT = POL.t; hitSpark(c.x - nx * c.hw, groundAt(c.x, c.z) + 0.7, c.z - nz * c.hw, (c.vx + bvx) / 2, (c.vz + bvz) / 2, 18 + imp * 3); }
         const CR = window.__crash; if (CR && CR.at) { CR.at(c.obj, bcx, bcz, imp, -nx * imp, -nz * imp); if (imp > 4) CR.at(typeof crPlayerRoot === 'function' ? crPlayerRoot() : car, c.x, c.z, imp * 0.7, nx * imp, nz * imp); }
@@ -28665,7 +28666,7 @@ function polCollide(c) {
     if (Q) { const ux = Q.nx, uz = Q.nz, p = Math.min(2, Q.pen) / 2, cw = c.wall ? 0.15 : 1, ow = o.wall ? 0.15 : 1, k = 2 / (cw + ow); o.x += ux * p * ow * k; o.z += uz * p * ow * k; c.x -= ux * p * cw * k; c.z -= uz * p * cw * k;   /* 道をふさいで止まっている車は動きにくい */ const vr = (o.vx - c.vx) * ux + (o.vz - c.vz) * uz; if (vr < 0) { o.vx -= ux * vr * 0.6; o.vz -= uz * vr * 0.6; c.vx += ux * vr * 0.6; c.vz += uz * vr * 0.6; if (-vr > 5) { const CR = window.__crash; if (CR && CR.at) { CR.at(c.obj, o.x, o.z, -vr, -ux * 3, -uz * 3); CR.at(o.obj, c.x, c.z, -vr, ux * 3, uz * 3); } } } } }
   /* 一般車: 速ければはね飛ばす、遅ければ押す */
   const sp = Math.hypot(c.vx, c.vz);
-  for (const o of traffic) { if (o.parked || o.fly || o.hitCar || Math.abs(o.x - c.x) > 7 || Math.abs(o.z - c.z) > 7) continue;
+  for (const o of traffic) { if (c.armor || o.parked || o.fly || o.hitCar || Math.abs(o.x - c.x) > 7 || Math.abs(o.z - c.z) > 7) continue;   /* 戦車は踏みつぶす (pursuit.js puCrushStep) */
     if (!obbHit(c.x, c.z, c.h, c.hl, c.hw, o.x + (o.px || 0), o.z + (o.pz || 0), o.h, (o.hl || 2.2), 0.85)) continue;
     const ex = o.x - c.x, ez = o.z - c.z, d = Math.hypot(ex, ez) || 1;
     if (sp > 7 && !(o.bus || o.heavy)) { const fx = c.vx / sp, fz = c.vz / sp; o.fly = { t: 0, vx: fx * (sp * 0.8 + 2) + ex / d * 2, vz: fz * (sp * 0.8 + 2) + ez / d * 2, vy: 1.2 + sp * 0.25, spin: (Math.random() - 0.5) * 2, roll: (Math.random() - 0.5) * sp * 0.25, y: groundAt(o.x, o.z) };
@@ -28677,7 +28678,7 @@ function polVisual(c, dt) {
   const gy = driveAt(c.x, c.z); c.y += (gy - c.y) * Math.min(1, dt * 12);
   const af = (c.v - (c.v0 ?? c.v)) / Math.max(1e-3, dt); c.v0 = c.v; c.pitch += (THREE.MathUtils.clamp(-af * 0.006, -0.05, 0.05) - c.pitch) * Math.min(1, dt * 5);
   c.roll += (THREE.MathUtils.clamp(c.v * c.v * Math.tan(c.steer) / 2.8 * 0.004, -0.06, 0.06) - c.roll) * Math.min(1, dt * 5);
-  c.obj.position.set(c.x, c.y, c.z); c.obj.rotation.set(c.pitch, c.h, c.roll, 'YXZ');
+  c.obj.position.set(c.x, c.y + (c.lift || 0), c.z); c.obj.rotation.set(c.pitch + (c.tilt || 0), c.h, c.roll, 'YXZ');   /* lift・tilt: 戦車が車に乗り上げる・撃った反動 (pursuit.js) */
   if (c.rw.length) { c.wa += c.v * dt / (c.rw[0].r || 0.33); const st = THREE.MathUtils.clamp(c.steer, -0.55, 0.55); for (const w of c.rw) { _pQ.setFromAxisAngle(c.wAxis, c.wa); if (w.front) w.o.quaternion.setFromAxisAngle(_pUp, st).multiply(_pQ); else w.o.quaternion.copy(_pQ); } }
   /* 赤色灯: 左右が交互に回るように光る */
   const t = POL.t * 2 * Math.PI * 1.5 + c.ph, on = c.siren ? 1 : 0;
@@ -28783,11 +28784,12 @@ function polLights() {
    - 地上: police.js のパトカーと同じ動き (道をたどる・前に回る・横から当てる) で、形だけ替える。
        星3〜 バン型の警察車両 (救急車のハイメディックの形を白黒に塗る、'van')、星5 迷彩色のトラック ('mil'、トヨエースの形を緑がかった灰色に、赤色灯・サイレン無し)・戦車 ('tank'、ここで形を作る。重くて遅い、壊れない、砲塔がこちらを向いて撃つ)
    - 空: ドローン (星3 2機・星4〜 3機、後ろ上 12〜18m を付いてくる)・警察のヘリ (星4〜、上 55m を回る、夜は探照灯)・軍のヘリ (星5、緑がかった灰色)。空の追っ手がいる間は見失われにくい
-   - 撃つ: 戦車の弾は見た目だけ害の無い当たり方 (土ぼこり・火花・揺れ、近いと少し押される)。火や爆発の炎は出さない
+   - 撃つ: 戦車の弾は当たった所で爆発 (光・火の玉・黒い煙・かけら・音)。自分の車は壊れて止まらず、吹き飛んで回って落ち、そのまま走れる (ユーザー「ぶっ飛んでとりあえず邪魔してくる感じ」)。
+     建物には穴・崩れ (wallcrush.js wcApply)、近くの車は吹き飛ぶ。戦車は車を踏みつぶす (平たく潰れて残り、レッカーが持って行く)。弾・踏みつぶしの被害は被害額に入るが手配度には入れない
    - 文字・マーク・実在の記章は付けない。ドローン・軍のヘリ・戦車は実物の模型 (Sketchfab の CC BY、ユーザーの了承済み。tools/build_air.mjs で軽くして site/air.dat.wasm に。ヘリは自衛隊のオリーブドラブに塗り直し、機体名の文字は消した)
      ドローンは星3、ヘリと戦車は星5 になった時に初めて読む (最初の読み込みは重くならない。air.dat.wasm・air5.dat.wasm)。読み終わるまでは作りの形。警察のヘリは白と紺の作りの形のまま (模型は軍用機で、警察の機体にすると形が違う)。戦車の模型 (Leopard 2 A6) は色をオリーブドラブ寄りに
    重さ: 形は1回だけ作って使い回す (空は最大 ドローン3・ヘリ2、地上は戦車1・トラック2・バン2)。当たり判定は空には無し */
-const PU = { air: [], shells: [], fx: [], geo: null, fireT: 3, t: 0, tankT: 0, milT: 0 };
+const PU = { air: [], shells: [], fx: [], smk: [], crushed: [], ev: {}, qp: [], geo: null, fireT: 3, t: 0, tankT: 0, milT: 0 };
 const PU_OLIVE = 0x4f5641, PU_OLIVE2 = 0x3d4334;
 function puMats() {
   if (PU.m) return PU.m; const S = (c, r = 0.6, m = 0.2) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
@@ -28922,7 +28924,7 @@ function puAirAdd(type) {
   scene.add(a.obj); PU.air.push(a); return a;
 }
 function puAirRemove(a) { a.obj.removeFromParent(); for (const m of [a.leds[0].material, a.leds[1].material, a.beam && a.beam.material]) if (m) m.dispose(); if (!a.shared) for (const o of [...(a.rot || []), a.main, a.tail]) if (o) o.traverse(q => { if (q.geometry) q.geometry.dispose(); }); const i = PU.air.indexOf(a); if (i >= 0) PU.air.splice(i, 1); }
-function puReset() { for (const a of PU.air.slice()) puAirRemove(a); for (const s of PU.shells) s.m.removeFromParent(); PU.shells.length = 0; for (const f of PU.fx) f.m.removeFromParent(); PU.fx.length = 0; PU.fireT = 3; }
+function puReset() { for (const a of PU.air.slice()) puAirRemove(a); for (const s of PU.shells) s.m.removeFromParent(); PU.shells.length = 0; for (const f of PU.fx) f.m.removeFromParent(); PU.fx.length = 0; PU.fireT = 3; PU.smk.length = 0; for (const R of PU.crushed) { for (const [ch, sy, py] of R.K) { ch.scale.y = sy; ch.position.y = py; } R.o.puCrush = 0; } PU.crushed.length = 0; S.air = null; }
 /* 星ごとに欲しい数 */
 function puWant() { const s = POL.star; return { drone: s >= 4 ? 3 : s >= 3 ? 2 : 0, heli: s >= 4 ? 1 : 0, milheli: s >= 5 ? 1 : 0, van: s >= 3 ? 2 : 0, mil: s >= 5 ? 2 : 0, tank: s >= 5 ? 1 : 0 }; }
 /* 地上の形 (police.js の polBuildProto で作る) を、その星に上がった時に先に作っておく */
@@ -28935,8 +28937,10 @@ function puPickKind(role) { if (role === 'wall' || !POL.protos) return null; con
 /* 戦車: 前の道 (130〜220m) に出し、前に回ってふさぐ役から */
 function puTank() { if (!POL.protos || !POL.protos.tank || POL.cars.some(c => c.kind === 'tank' && !c.leave)) return; const c = polSpawn('pass', [110, 220]); if (!c) return;
   const i = POL.cars.indexOf(c); c.obj.removeFromParent(); const t = polMake('tank'); Object.assign(t, { x: c.x, z: c.z, h: c.h, y: c.y, role: 'pass', path: c.path, pi: c.pi, siren: false, vk: 0.62, mass: 60000, armor: true }); t.fake = !!POL.protos.tank.fake; POL.cars[i] = t; polMsg('戦車が出動', 1.8); }
-/* ---------- 撃つ (戦車): 砲塔をこちらへ、狙いが合ったら 4〜6秒ごと。弾は 1.2秒ほどで届き、土ぼこり・火花・揺れ ---------- */
-const _puV = new THREE.Vector3(), _puQ = new THREE.Quaternion();
+/* ---------- 撃つ (戦車): 砲塔をこちらへ、狙いが合ったら 4〜6秒ごと。弾はまっすぐ 220m/s で飛び、自分の車・車・建物・地面の最初に当たった所で爆発する
+   狙いは「弾が着く時に車がいる所」(今の速さで先読み)。4割はほぼ真ん中、6割は横へ 2.5〜7m 外れる (外れた弾は後ろの建物・地面に当たる)。速さや向きを変えればよけられる ---------- */
+const _puV = new THREE.Vector3(), _puQ = new THREE.Quaternion(), _puR = new THREE.Raycaster(), _puA = new THREE.Vector3(), _puB = new THREE.Vector3(), _puN3 = new THREE.Matrix3();
+const PU_SHELL = 220;
 function puShoot(c, dt) {
   if (!c.tur) { c.tur = c.obj.getObjectByName('puTurret'); c.gun = c.obj.getObjectByName('puGun'); c.muz = c.obj.getObjectByName('puMuzzle'); } const T = c.tur, gun = c.gun; if (!T || !gun || !c.muz) return; const dx = S.x - c.x, dz = S.z - c.z, d = Math.hypot(dx, dz);
   const want = Math.atan2(dx, dz) - c.h; let e = want - T.rotation.y; while (e > Math.PI) e -= 2 * Math.PI; while (e < -Math.PI) e += 2 * Math.PI; T.rotation.y += THREE.MathUtils.clamp(e, -1.2 * dt, 1.2 * dt);
@@ -28944,21 +28948,135 @@ function puShoot(c, dt) {
   c.fireT = (c.fireT ?? 3) - dt; c.vk = d < 16 && (c.fireT ?? 3) < 1.5 ? 0.12 : 0.62;   /* 撃つ前 1.5秒は、近すぎればほぼ止まって間を取る (ほかの時は体当たりしに来る) */
   if (c.fireT > 0 || d > 150 || d < 10 || Math.abs(e) > 0.15 || !POL.seen) return; c.fireT = 4 + Math.random() * 2;
   c.obj.updateMatrixWorld(true); const m = c.muz.getWorldPosition(new THREE.Vector3());
-  const miss = d < 40 ? 2 + Math.random() * 4 : 3 + Math.random() * 9, ma = Math.random() * 6.28, lead = Math.min(1.2, d / 220);   /* 少し外れる所へ (まっすぐ当てない) */
-  const tx = S.x + Math.sin(S.h) * S.v * lead + Math.cos(ma) * miss, tz = S.z + Math.cos(S.h) * S.v * lead + Math.sin(ma) * miss, ty = groundAt(tx, tz) + 0.3;
-  const sh = new THREE.Mesh(PU.shellG || (PU.shellG = new THREE.CylinderGeometry(0.07, 0.07, 1.6, 6).rotateX(Math.PI / 2)), PU.shellM || (PU.shellM = new THREE.MeshBasicMaterial({ color: 0xffe2a0 }))); sh.position.copy(m); scene.add(sh);
-  const fl = Math.hypot(tx - m.x, ty - m.y, tz - m.z); PU.shells.push({ m: sh, a: m.clone(), b: new THREE.Vector3(tx, ty, tz), t: 0, T: fl / 180 });
-  puFlash(m, 2.6, 0.12); if (typeof wcDust === 'function') wcDust(m, new THREE.Vector3(Math.sin(c.h + T.rotation.y), 0.2, Math.cos(c.h + T.rotation.y)), new THREE.Color(0.55, 0.55, 0.55), 0.5, 0, 0);
-  if (typeof audio !== 'undefined' && audio.thud) audio.thud(Math.max(4, 22 - d * 0.1)); S.jolt = Math.max(S.jolt || 0, d < 60 ? 0.25 : 0.1); POL.ev.shot = (POL.ev.shot || 0) + 1;
+  const tof = d / PU_SHELL, side = Math.random() < 0.4 ? (Math.random() - 0.5) * 2 : (Math.random() < 0.5 ? -1 : 1) * (2.5 + Math.random() * 4.5);   /* 着くまでの時間・横へのずれ */
+  let tx = S.x + Math.sin(S.h) * S.v * tof, tz = S.z + Math.cos(S.h) * S.v * tof; const lx = tx - m.x, lz = tz - m.z, ll = Math.hypot(lx, lz) || 1; tx += lz / ll * side; tz -= lx / ll * side;
+  if (PU.side !== undefined) { tx += lz / ll * (PU.side - side); tz -= lx / ll * (PU.side - side); }   /* テスト用: 横のずれを決める */
+  puFire(c, m, tx, groundAt(tx, tz) + 0.9, tz);
 }
-function puFlash(p, s, life) { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: 0xffd9a0, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); sp.position.copy(p); sp.scale.setScalar(s); scene.add(sp); PU.fx.push({ m: sp, t: 0, T: life, s }); }
-function puImpact(p) {
-  if (typeof wcDust === 'function') { for (let i = 0; i < 3; i++) wcDust(p, new THREE.Vector3((Math.random() - 0.5) * 0.6, 1, (Math.random() - 0.5) * 0.6), new THREE.Color(0.5, 0.46, 0.4), 1, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4); }   /* 土ぼこり */
-  if (typeof hitSpark === 'function') hitSpark(p.x, p.y + 0.2, p.z, 0, 0, 30);
-  const d = Math.hypot(S.x - p.x, S.z - p.z); if (typeof audio !== 'undefined' && audio.thud) audio.thud(Math.max(3, 16 - d * 0.3));
-  if (d < 14) { S.jolt = Math.max(S.jolt || 0, 1 - d / 14); if (typeof bump !== 'undefined') bump = Math.max(bump, 0.5 * (1 - d / 14)); }
-  if (d < 5) { S.v *= 0.86; S.h += (Math.random() - 0.5) * 0.12; POL.ev.near = (POL.ev.near || 0) + 1; }   /* すぐ近く: 少し押されて揺れる */
+function puFire(c, m, tx, ty, tz) { const T = c.tur, d = Math.hypot(S.x - c.x, S.z - c.z), dir = new THREE.Vector3(tx - m.x, ty - m.y, tz - m.z).normalize();
+  const sh = new THREE.Mesh(PU.shellG || (PU.shellG = new THREE.CylinderGeometry(0.06, 0.09, 3.2, 6).rotateX(Math.PI / 2)), PU.shellM || (PU.shellM = new THREE.MeshBasicMaterial({ color: 0xffd890, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }))); sh.position.copy(m); sh.lookAt(m.clone().add(dir)); scene.add(sh);   /* 光る曳光弾 (速くて見えないので尾を長く) */
+  PU.shells.push({ m: sh, p: m.clone(), v: dir.multiplyScalar(PU_SHELL), t: 0, own: c });
+  puFlash(m, 3.2, 0.14); puFlash(m.clone().addScaledVector(dir, 2 / PU_SHELL), 1.8, 0.3, 0xffa050); if (typeof wcDust === 'function') wcDust(m, new THREE.Vector3(Math.sin(c.h + T.rotation.y), 0.2, Math.cos(c.h + T.rotation.y)), new THREE.Color(0.55, 0.55, 0.55), 0.7, 0, 0);
+  puBoomSnd(m, 0.75); S.jolt = Math.max(S.jolt || 0, d < 60 ? 0.25 : 0.1); POL.ev.shot = (POL.ev.shot || 0) + 1;
+  c.recoil = 1;   /* 撃った反動で車体が後ろへ揺れる */
 }
+PU.fire = (c, x, y, z) => { c.obj.updateMatrixWorld(true); const m = c.muz.getWorldPosition(new THREE.Vector3()); puFire(c, m, x, y, z); };   /* テスト用: ある点へ撃つ */
+/* 弾を進める: この 1フレームの線分で、自分の車 → 一般車・パトカー → 建物 → 地面 の、いちばん手前に当たった所 */
+function puShellStep(s, dt) {
+  s.t += dt; const a = _puA.copy(s.p); s.v.y -= 2.5 * dt; const b = _puB.copy(a).addScaledVector(s.v, dt), L = a.distanceTo(b), ux = (b.x - a.x) / L, uy = (b.y - a.y) / L, uz = (b.z - a.z) / L;
+  let best = L, what = null, tgt = null; const segD = (x, y, z) => { const t = THREE.MathUtils.clamp((x - a.x) * ux + (y - a.y) * uy + (z - a.z) * uz, 0, L); return [Math.hypot(a.x + ux * t - x, a.y + uy * t - y, a.z + uz * t - z), t]; };
+  { const BB = bodyBox(), cx = S.x + BB.fx * BB.zc, cz = S.z + BB.fz * BB.zc; for (const f of [-0.6, 0, 0.6]) { const [q, t] = segD(cx + BB.fx * BB.hl * f, S.y + 1, cz + BB.fz * BB.hl * f); if (q < BB.hw + 0.6 && t < best) { best = t; what = 'me'; } } }   /* 車の長さに沿って 3点 (バスは長い) */
+  for (const o of traffic) { if (!o.obj || Math.abs(o.x - a.x) > L + 9 || Math.abs(o.z - a.z) > L + 9) continue; const oy = (o.fly ? o.fly.y : groundAt(o.x, o.z)) + 0.8, sf = Math.sin(o.h), cf = Math.cos(o.h), hl = (o.hl || 2.2) * 0.6;
+    for (const f of [-1, 0, 1]) { const [q, t] = segD(o.x + sf * hl * f, oy, o.z + cf * hl * f); if (q < (o.bus || o.heavy ? 1.8 : 1.3) && t < best) { best = t; what = 'car'; tgt = o; } } }
+  for (const o of POL.cars) { if (o === s.own || o.leave || Math.abs(o.x - a.x) > L + 6 || Math.abs(o.z - a.z) > L + 6) continue; const [q, t] = segD(o.x, o.y + 0.8, o.z); if (q < 1.5 && t < best) { best = t; what = 'pol'; tgt = o; } }
+  _puR.set(a, _puV.set(ux, uy, uz)); _puR.far = best; const h = _puR.intersectObjects(colliders, false)[0]; if (h && h.distance < best) { best = h.distance; what = 'wall'; tgt = h; }
+  const P = a.clone().addScaledVector(_puV.set(ux, uy, uz), best), gy = groundAt(P.x, P.z); if (P.y < gy) { const k = (a.y - groundAt(a.x, a.z)) / Math.max(1e-3, a.y - groundAt(a.x, a.z) - (P.y - gy)); P.lerpVectors(a, P, THREE.MathUtils.clamp(k, 0, 1)); P.y = groundAt(P.x, P.z); what = 'ground'; }
+  if (!what && s.t < 2.5) { s.p.copy(b); s.m.position.copy(b); return false; }
+  if (!what) return true; puExplode(P, what, tgt, ux, uz); return true;
+}
+/* 爆発: 光・火の玉・黒い煙 (数秒立ちのぼる)・路面のかけら・火花・音。近くの車は吹き飛び、物は倒れる。自分の車は壊れて止まることはなく、飛ばされて回り、落ちたらそのまま走れる */
+function puExplode(P, what, tgt, ux, uz) {
+  PU.ev[what] = (PU.ev[what] || 0) + 1; const gy = groundAt(P.x, P.z), up = new THREE.Vector3(0, 1, 0);
+  puFlash(P.clone().setY(Math.max(P.y, gy + 0.8)), 16, 0.25); puFlash(P.clone().setY(Math.max(P.y, gy + 1.5)), 10, 0.75, 0xff7a2a); puFlash(P.clone().setY(Math.max(P.y, gy + 2.6)), 7, 1.1, 0xff5a1a); puFlash(P.clone().setY(Math.max(P.y, gy + 4)), 5, 1.4, 0xc84a18);
+  if (typeof wcDust === 'function') { const dk = new THREE.Color(0.2, 0.19, 0.18), gr = new THREE.Color(0.5, 0.47, 0.42); for (let i = 0; i < 5; i++) wcDust(P, _puV.set((Math.random() - 0.5) * 0.8, 1, (Math.random() - 0.5) * 0.8), i ? gr : dk, 1.3, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6); PU.smk.push({ p: P.clone().setY(Math.max(P.y, gy + 0.5)), t: 0, T: 3.5 + Math.random() * 2, e: 0 }); }
+  if (what !== 'wall' && typeof wcChunk === 'function') { const ac = new THREE.Color(0.32, 0.32, 0.31); for (let i = 0; i < 6; i++) wcChunk(P.clone().setY(gy + 0.2), _puV.set((Math.random() - 0.5) * 1.6, 1, (Math.random() - 0.5) * 1.6).normalize(), ac, 0.15 + Math.random() * 0.25, 9, 0, 0); }   /* 路面のかけら */
+  if (typeof hitSpark === 'function') { hitSpark(P.x, P.y + 0.3, P.z, ux * 6, uz * 6, 40); hitSpark(P.x, P.y + 0.6, P.z, -ux * 4, -uz * 4, 25); }
+  const dme = Math.hypot(S.x - P.x, S.z - P.z); puBoomSnd(P, 1); S.jolt = Math.max(S.jolt || 0, Math.max(0.15, 1 - dme / 30)); if (typeof bump !== 'undefined') bump = Math.max(bump, Math.max(0, 0.8 * (1 - dme / 20)));
+  if (window.__hit && window.__hit.blast) for (let k = 0; k < 6; k++) { const an = k / 6 * 6.283; window.__hit.blast(P.x + Math.sin(an) * 2.5, P.z + Math.cos(an) * 2.5, Math.sin(an) * 14, Math.cos(an) * 14, 2.6); }   /* まわりの標識・植木鉢・自転車などが倒れる */
+  /* 自分の車 */
+  if (what === 'me') { const k = (typeof VEH !== 'undefined' && VEH.on) ? 1 : 0.75; puKnock(ux * 0.6 + (S.x - P.x) * 0.4, uz * 0.6 + (S.z - P.z) * 0.4, 9 * k, 1); if (typeof crashAt === 'function' && typeof crPlayerRoot === 'function') crashAt(crPlayerRoot(), P.x - ux * 2, P.z - uz * 2, 14, ux * 6, uz * 6, { noHang: true }); POL.ev.hitMe = (POL.ev.hitMe || 0) + 1; }   /* へこんで部品は飛ぶが、走りは変わらない */
+  else if (dme < 9) { const k = (1 - dme / 9) * ((typeof VEH !== 'undefined' && VEH.on) ? 1 : 0.45); puKnock((S.x - P.x) / (dme || 1), (S.z - P.z) / (dme || 1), 7 * k, k); }
+  /* 一般車・パトカー: 7m 以内は吹き飛んでへこむ */
+  for (const o of traffic) { if (!o.obj || o.tow) continue; const dx = o.x - P.x, dz = o.z - P.z, d = Math.hypot(dx, dz); if (d > 7) continue; const k = 1 - d / 7, nx = dx / (d || 1), nz = dz / (d || 1);
+    if (typeof crashAt === 'function') crashAt(o.obj, P.x, P.z, 10 + k * 14, nx * 6, nz * 6); o.puQ = 1;
+    if (o.bus || o.heavy) { o.px = (o.px || 0) + nx * k * 0.6; o.pz = (o.pz || 0) + nz * k * 0.6; o.stun = 1; continue; }
+    const F = { vx: (o.fly ? o.fly.vx : 0) + nx * (3 + k * 9), vz: (o.fly ? o.fly.vz : 0) + nz * (3 + k * 9), vy: 2 + k * 7, spin: (Math.random() - 0.5) * (2 + k * 5), roll: (Math.random() - 0.5) * (2 + k * 8) };
+    if (o.fly) Object.assign(o.fly, F); else o.fly = Object.assign({ t: 0, y: groundAt(o.x, o.z), rx: 0 }, F); }   /* 飛んでいる・潰れた車は同じ c.fly のまま (レッカー・潰れの記録が続く) */
+  for (const o of POL.cars) { if (o.armor || o.leave) continue; const dx = o.x - P.x, dz = o.z - P.z, d = Math.hypot(dx, dz); if (d > 7) continue; const k = 1 - d / 7, nx = dx / (d || 1), nz = dz / (d || 1);
+    o.vx += nx * (4 + k * 10); o.vz += nz * (4 + k * 10); o.wr = THREE.MathUtils.clamp((o.wr || 0) + (Math.random() - 0.5) * 6 * k, -3, 3); o.stun = Math.max(o.stun || 0, 1.2);
+    if (typeof polDamage === 'function') polDamage(o, 12 + k * 40, nx, nz, false); if (typeof crashAt === 'function') crashAt(o.obj, P.x, P.z, 10 + k * 14, nx * 6, nz * 6); }
+  if (what === 'wall') { const W = window.__wc; PU.qp.push({ x: P.x, z: P.z, t: PU.t });   /* この近くに開いた穴は手配度に入れない (puQuietAt) */
+    if (!(W && W.breakAt && W.breakAt(P, _puV.set(ux, 0, uz), 16))) puWall(tgt, ux, uz); }   /* 建物の係の wcBreakAt (あれば)。無ければ wcApply に強い当たりとして渡す */
+}
+function puQuietAt(O) { while (PU.qp.length && PU.qp[0].t < PU.t - 4) PU.qp.shift(); return PU.qp.some(q => Math.hypot(q.x - O.x, q.z - O.z) < 8); }
+/* 建物に当たった: 壁に穴 (強い当たりとして wallcrush.js の wcApply に渡す: 穴・横と上の穴・崩れ・かけら・粉ぼこり・看板)。被害額には入るが手配度には入れない (H.pu) */
+function puWall(hit, ux, uz) {
+  const o = hit.object; if (!hit.face || o.userData.noHit || o.userData.wcRoom || typeof wcApply !== 'function' || typeof wcColor !== 'function' || typeof WC === 'undefined') return;
+  if ([].concat(o.material).every(m => m && m.visible === false)) return;
+  const n = new THREE.Vector3().copy(hit.face.normal).applyNormalMatrix(_puN3.getNormalMatrix(o.matrixWorld)); n.y = 0; if (n.lengthSq() < 1e-4) return; n.normalize(); if (n.x * ux + n.z * uz > 0) n.negate();   /* 外向き = 弾の来た側 */
+  const p = hit.point.clone(), N = n.clone(), u = new THREE.Vector3(N.z, 0, -N.x), gy = groundAt(p.x, p.z), prot = typeof wcProt === 'function' && wcProt(p.x, p.z); if (prot) return;
+  const key = Math.round(p.x / 1.6) + ',' + Math.round(p.z / 1.6) + ',' + Math.round(p.y / 3); let C = WC.cells.get(key); if (!C) { C = { d: 0, t: 0, hole: null, lv: 0 }; WC.cells.set(key, C); }
+  C.t = performance.now(); C.d += 30; WC.n.hit++; const imp = 17, cy = Math.max(gy + 0.9, p.y), P = new THREE.Vector3(p.x, cy, p.z), site = wcSite(p, N, u, gy); site.cells.add(key);
+  const before = new Set(WC.holes);
+  wcColor(hit).then(info => { const n0 = { glass: WC.n.glass, dent: WC.n.dent, chip: WC.n.chip };
+    try { wcApply(info, p, N, u, gy, C, imp, -N.x * 8, -N.z * 8, P, cy, false, site, 8); } catch (e) { if (!WC.err) { WC.err = String(e); console.warn('wallcrush (shell)', e); } }
+    for (const H of WC.holes) if (!before.has(H)) H.pu = 1;   /* 戦車の弾の穴 (police.js dmgScan が手配度に入れない) */
+    if (typeof DMG !== 'undefined' && DMG.base) { const dg = WC.n.glass - n0.glass, dd = WC.n.dent - n0.dent, dc = WC.n.chip - n0.chip; DMG.base.glass += dg; DMG.base.dent += dd; DMG.base.chip += dc; dmgAdd(dg * 60000 + dd * 30000 + dc * 8000, true); } });
+  PU.ev.wallHole = (PU.ev.wallHole || 0) + 1;
+}
+/* 自分の車を飛ばす: (nx, nz) の向きへ速さ k、up は上へ飛ぶ強さ (0〜1)。宙で回って (横に1回転することも)、落ちたら立ったまま着く。壊れて止まることはない */
+function puKnock(nx, nz, k, up) {
+  const l = Math.hypot(nx, nz) || 1; nx /= l; nz /= l; if (!(k > 0.5)) return; const car = typeof VEH !== 'undefined' && VEH.on, A0 = S.air;
+  const vy = (car ? 3 + 5.5 * up : 2.5 + 4 * up) * Math.min(1, k / 6 + 0.3), T = 2 * vy / 14;   /* 宙にいる時間 (重さ 14m/s² で落とす) */
+  const lat = nx * Math.cos(S.h) - nz * Math.sin(S.h);   /* 横からの爆風: 横に転がる */
+  S.air = { t: 0, T, vx: nx * k + (A0 ? A0.vx * 0.5 : 0), vz: nz * k + (A0 ? A0.vz * 0.5 : 0), rn: car && up > 0.7 && T > 0.7 && Math.random() < 0.6 ? -Math.sign(lat || 1) : 0, pa: (Math.random() - 0.5) * (car ? 0.9 : 0.35) * up, ra: -Math.sign(lat || 1) * (car ? 0.5 : 0.32) * up, wh: (Math.random() < 0.5 ? -1 : 1) * (1 + Math.random() * 2) * up, p: A0 ? A0.p : 0, r: A0 ? A0.r : 0, p0: A0 ? A0.p : 0, r0: A0 ? A0.r : 0 };
+  S.yv = Math.max(S.yv || 0, vy); S.y += 0.05; POL.ev.fly = (POL.ev.fly || 0) + 1;
+}
+/* app.js physics の最後から: 宙にいる間はばねの代わりに落とす。true を返すとばねを使わない */
+function puAir(dt, gy) {
+  const A = S.air; if (!A) return false; A.t += dt;
+  if (!A.land) {
+    S.yv -= 14 * dt; S.y += S.yv * dt; const mx = A.vx * dt, mz = A.vz * dt, ml = Math.hypot(mx, mz); A.vx *= Math.exp(-0.5 * dt); A.vz *= Math.exp(-0.5 * dt);
+    if (ml > 1e-4) { _puR.set(_puV.set(S.x, S.y + 1, S.z), _puA.set(mx / ml, 0, mz / ml)); _puR.far = ml + 1.4; const h = _puR.intersectObjects(colliders, false)[0]; if (h) { A.vx *= -0.2; A.vz *= -0.2; } else { S.x += mx; S.z += mz; } }   /* 建物には入らない */
+    S.h += A.wh * dt; const u = Math.min(1, A.t / A.T), sm = u * u * (3 - 2 * u);
+    A.p = A.p0 * (1 - u) + A.pa * Math.sin(Math.PI * u); A.r = A.r0 * (1 - u) + A.rn * 2 * Math.PI * sm + A.ra * Math.sin(Math.PI * u);
+    if (S.y <= gy && S.yv < 0 && A.t > 0.05) { S.y = gy; if (S.yv < -5) { S.yv = -S.yv * 0.22; A.T = A.t + 2 * S.yv / 14; A.p0 = A.p; A.r0 = A.r % (2 * Math.PI); A.rn = 0; A.pa *= 0.3; A.ra *= 0.3; A.t = 0; A.wh *= 0.4; A.bn = (A.bn || 0) + 1; } else { S.yv = 0; A.land = 1; A.t = 0; }
+      if (typeof audio !== 'undefined' && audio.thud) audio.thud(8); if (typeof bump !== 'undefined') bump = Math.max(bump, 0.6); S.jolt = Math.max(S.jolt || 0, 0.6); }
+  } else { S.y = gy; S.yv = 0; const k = Math.exp(-10 * dt); A.r = (A.r % (2 * Math.PI)); if (A.r > Math.PI) A.r -= 2 * Math.PI; if (A.r < -Math.PI) A.r += 2 * Math.PI; A.r *= k; A.p *= k; if (A.t > 0.4) S.air = null; }
+  return true;
+}
+/* app.js updateCarVisual の向きの後: 宙で回る時は車の真ん中 (高さ 0.75m) を軸に */
+function puAirVis(car) { const A = S.air; if (!A) return; const c = 0.75; car.position.y += c * (1 - Math.cos(A.r) * Math.cos(A.p)); car.position.x += Math.cos(S.h) * Math.sin(A.r) * c; car.position.z -= Math.sin(S.h) * Math.sin(A.r) * c; }
+/* 爆発の音: 低いドーン + ガラガラと響く。k 0〜1 (撃った時は 0.75) */
+function puBoomSnd(p, k) {
+  if (typeof SND === 'undefined' || !SND.C || (typeof sndOk === 'function' && !sndOk())) { if (typeof audio !== 'undefined' && audio.thud) audio.thud(20 * k); return; }
+  const R = SND.rel(p.x, p.z), a = SND.att(R.d, 20, 900) * k; if (a < 0.01) return;
+  SND.shot(2, 2.6, function puBoom(t0) { const S2 = SND, out = S2.g(a), pn = S2.pan(R.pan); out.connect(pn); pn.connect(S2.sfx); const dl = Math.min(1.5, R.d / 340);
+    const o = S2.o('sine', 70), og = S2.g(0); o.frequency.setValueAtTime(85, t0 + dl); o.frequency.exponentialRampToValueAtTime(26, t0 + dl + 0.6); og.gain.setValueAtTime(0.0005, t0); og.gain.setValueAtTime(0.9, t0 + dl); og.gain.exponentialRampToValueAtTime(0.0005, t0 + dl + 0.9); o.connect(og); og.connect(out); o.start(t0); o.stop(t0 + dl + 1);
+    const n = S2.nz(S2.brown, false), lp = S2.f('lowpass', 900, 0.6), ng = S2.g(0); n.connect(lp); lp.connect(ng); ng.connect(out); ng.gain.setValueAtTime(0.0005, t0); ng.gain.setValueAtTime(0.8, t0 + dl); ng.gain.exponentialRampToValueAtTime(0.0005, t0 + dl + 2.2); lp.frequency.setValueAtTime(1800, t0 + dl); lp.frequency.exponentialRampToValueAtTime(250, t0 + dl + 1.5); n.start(t0); n.stop(t0 + dl + 2.4);
+    const c = S2.nz(S2.white, false), hp = S2.f('highpass', 2500, 0.7), cg = S2.g(0); c.connect(hp); hp.connect(cg); cg.connect(out); cg.gain.setValueAtTime(0.0005, t0); cg.gain.setValueAtTime(0.35, t0 + dl); cg.gain.exponentialRampToValueAtTime(0.0005, t0 + dl + 0.12); c.start(t0); c.stop(t0 + dl + 0.2); });
+  if (SND.count) SND.count('puBoom');
+}
+/* 踏みつぶす: 戦車が一般車・止めた車・パトカーに乗り上げる。屋根から平たく潰れ (高さ 0.45 倍)、ガラスが割れ、部品が飛ぶ。車はその場に残り、レッカーが持って行く (c.fly で止まった壊れた車)。
+   戦車は乗り上げて前が上がり、越えて後ろが上がる。被害額には入るが手配度には入れない */
+function puCrushStep(c, dt) {
+  if (c.tiltT !== undefined) { c.tiltT += dt; const t = c.tiltT; c.tilt = t < 0.5 ? -0.13 * Math.sin(Math.PI * t / 0.5) : t < 1.0 ? 0.08 * Math.sin(Math.PI * (t - 0.5) / 0.5) : 0; c.lift = t < 1 ? 0.45 * Math.sin(Math.PI * t) : 0; if (t > 1) c.tiltT = undefined; }
+  if (c.recoil) { c.recoil = Math.max(0, c.recoil - dt * 2.5); c.tilt = (c.tilt || 0) - 0.05 * Math.sin(c.recoil * Math.PI); }
+  const fx = Math.sin(c.h), fz = Math.cos(c.h);
+  const hit = (o, hl, hw) => obbHit(c.x + fx * (c.zc || 0), c.z + fz * (c.zc || 0), c.h, c.hl + 0.3, c.hw + 0.1, o.x, o.z, o.h, hl, hw);
+  for (const o of traffic) { if (!o.obj || o.puCrush || o.bus || o.heavy || o.tow || Math.abs(o.x - c.x) > 9 || Math.abs(o.z - c.z) > 9) continue; if (hit(o, o.hl || 2.2, 0.85)) puCrush(c, o, false); }
+  for (const o of POL.cars) { if (o === c || o.armor || o.puCrush || o.leave || Math.abs(o.x - c.x) > 9 || Math.abs(o.z - c.z) > 9) continue; if (hit(o, o.hl, o.hw)) puCrush(c, o, true); }
+}
+function puCrush(c, o, pol) {
+  o.puCrush = 1; o.puQ = 1; PU.ev.crush = (PU.ev.crush || 0) + 1; c.tiltT = 0; const gy = groundAt(o.x, o.z);
+  if (!pol) { if (!o.fly) o.fly = { t: 0, vx: 0, vz: 0, vy: 0, spin: 0, roll: 0, y: gy, rx: 0 }; else { o.fly.vx *= 0.2; o.fly.vz *= 0.2; o.fly.spin = 0; } }
+  else { if (typeof polDamage === 'function') polDamage(o, 300, 0, 0, false); o.dead = true; o.siren = false; o.vx = o.vz = 0; }
+  const sx = Math.cos(o.h), sz = -Math.sin(o.h);   /* 両横と前後からへこませて、窓を割る */
+  if (typeof crashAt === 'function') { crashAt(o.obj, c.x, c.z, 22, (o.x - c.x) * 0.5, (o.z - c.z) * 0.5); crashAt(o.obj, o.x + sx * 3, o.z + sz * 3, 18, -sx * 3, -sz * 3); crashAt(o.obj, o.x - sx * 3, o.z - sz * 3, 18, sx * 3, sz * 3); crashAt(o.obj, o.x + Math.sin(o.h) * 4, o.z + Math.cos(o.h) * 4, 15, 0, 0, { noHang: true }); }
+  if (typeof hitGlass === 'function') hitGlass(o.x, o.z, gy + 1.2, (o.x - c.x) * 0.6, (o.z - c.z) * 0.6, 70);
+  if (typeof hitSpark === 'function') hitSpark(o.x, gy + 0.9, o.z, 0, 0, 30);
+  const K = o.obj.children.map(ch => [ch, ch.scale.y, ch.position.y]); PU.crushed.push({ o, K, t: 0, fly: o.fly, s: 0.4 + Math.random() * 0.1, rz: (Math.random() - 0.5) * 0.12 });
+  if (typeof SND !== 'undefined' && SND.knock && (typeof sndOk !== 'function' || sndOk())) { SND.knock('metal', 14, o.x, o.z); setTimeout(() => { SND.knockT = 0; SND.knock('glass', 14, o.x, o.z); }, 70); setTimeout(() => SND.knockLand && SND.knockLand('metal', 10, o.x, o.z), 220); }
+  if (typeof audio !== 'undefined' && audio.thud) audio.thud(12);
+}
+/* 潰れた車: 0.25秒で平たく。出し直された (spawnCar で c.fly が替わった) ら元の形へ */
+function puCrushedStep(dt) {
+  for (const R of PU.crushed.slice()) { const o = R.o; R.t += dt; const gone = !o.obj.parent || (R.fly && o.fly !== R.fly);
+    if (gone || (POL.cars.indexOf(o) < 0 && traffic.indexOf(o) < 0)) { for (const [ch, sy, py] of R.K) { ch.scale.y = sy; ch.position.y = py; } o.puCrush = 0; PU.crushed.splice(PU.crushed.indexOf(R), 1); continue; }
+    const k = 1 - (1 - R.s) * Math.min(1, R.t / 0.25); for (const [ch, sy, py] of R.K) { ch.scale.y = sy * k; ch.position.y = py * k; }
+    if (R.t < 0.3 && o.fly) o.fly.rx = R.rz * Math.min(1, R.t / 0.25); }
+}
+function puFlash(p, s, life, col) { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color: col || 0xffd9a0, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })); sp.position.copy(p); sp.scale.setScalar(s); scene.add(sp); PU.fx.push({ m: sp, t: 0, T: life, s }); }
 /* ---------- まいフレーム (police.js の policeUpdate の最後から) ---------- */
 function puUpdate(dt) {
   PU.t += dt; puProtos(); if (POL.star >= 3) puLoadAir('air.dat.wasm'); if (POL.star >= 5) puLoadAir('air5.dat.wasm'); if (PU.real && !PU.swapped) puSwapReal(); const W = puWant(), gy = groundAt(S.x, S.z);
@@ -28985,9 +29103,10 @@ function puUpdate(dt) {
         _puV.set(S.x - a.x, gy - a.y, S.z - a.z).normalize(); a.obj.updateMatrixWorld(true); _puQ.copy(a.obj.quaternion).invert(); _puV.applyQuaternion(_puQ); a.beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), _puV); } else a.beam.visible = false; } }
   }
   /* 戦車の砲塔と弾 */
-  for (const c of POL.cars) if (c.kind === 'tank' && !c.leave) puShoot(c, dt);
-  for (const s of PU.shells.slice()) { s.t += dt; const u = Math.min(1, s.t / s.T); s.m.position.lerpVectors(s.a, s.b, u); s.m.position.y += Math.sin(u * Math.PI) * s.T * 2; s.m.lookAt(s.b);
-    if (u >= 1) { puImpact(s.b); s.m.removeFromParent(); PU.shells.splice(PU.shells.indexOf(s), 1); } }
+  for (const c of POL.cars) if (c.kind === 'tank' && !c.leave) { puShoot(c, dt); puCrushStep(c, dt); }
+  for (const s of PU.shells.slice()) if (puShellStep(s, dt)) { s.m.removeFromParent(); PU.shells.splice(PU.shells.indexOf(s), 1); }
+  puCrushedStep(dt);
+  for (const m of PU.smk.slice()) { m.t += dt; m.e -= dt; if (m.t > m.T) { PU.smk.splice(PU.smk.indexOf(m), 1); continue; } if (m.e <= 0 && typeof wcDust === 'function') { m.e = 0.22; const k = 1 - m.t / m.T; wcDust(m.p, _puV.set((Math.random() - 0.5) * 0.3, 1, (Math.random() - 0.5) * 0.3), new THREE.Color(0.16, 0.15, 0.15).lerp(new THREE.Color(0.45, 0.44, 0.42), m.t / m.T), 0.6 + k * 0.6, 0, 0); } }   /* 黒い煙が数秒立ちのぼる */
   for (const f of PU.fx.slice()) { f.t += dt; const u = f.t / f.T; f.m.material.opacity = Math.max(0, 1 - u); f.m.scale.setScalar(f.s * (1 + u)); if (u >= 1) { f.m.removeFromParent(); f.m.material.dispose(); PU.fx.splice(PU.fx.indexOf(f), 1); } }
 }
 /* エンジンの音を鳴らす追っ手 (city.js の近くの車の音が使う。kind は sound.js の SND.engKey が tank・heli に当てる名前) */
