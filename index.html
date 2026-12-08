@@ -28940,8 +28940,8 @@ function polDrive(c, dt, i) {
   /* 道をふさぐ (星4〜): 置いた所で横向きに止まり、プレイヤーが通り過ぎたら追いかけに加わる */
   else if (c.wall) { polParked(c, dt); const behind = (c.x - S.x) * pfx + (c.z - S.z) * pfz; if (behind < -25 || d > 260 || d > 90 && behind / Math.max(1, d) < 0.3 && Math.abs(S.v) > 4) { c.wall = false; c.role = 'tail'; } return; }   /* 通り過ぎた・別の道へそれた: 追いかけに加わる */
   else {
-    const near = d < 45 && POL.seen;
-    if (near && polSegOnRoad(c.x, c.z, bcx, bcz)) direct = true;
+    const near = d < (POL.stillT > 5 ? 60 : 45) && POL.seen;
+    if (near && (POL.stillT > 5 || polSegOnRoad(c.x, c.z, bcx, bcz))) direct = true;   /* 止まったまま 5秒: 道の外 (空き地など) でも、60m 以内ならまっすぐ寄って来る (道をたどると道の端で止まって近づけなかった、qa 11周目) */
     if (!direct && !c.dash && (c.planT <= 0 || !c.path)) { c.planT = 1.2 + Math.random() * 0.6; let gx = POL.seen ? S.x + pfx * S.v * 1.5 : (c.sx ?? POL.seenX), gz = POL.seen ? S.z + pfz * S.v * 1.5 : (c.sz ?? POL.seenZ);
       if (c.role === 'pass' && POL.seen && dx * pfx + dz * pfz < -10) { const ah = -(dx * pfx + dz * pfz) + 50; gx = S.x + pfx * ah; gz = S.z + pfz * ah; }   /* 前にいる「前に回る」役: 引き返さず、同じ向きに先を走って待つ */
       polPlan(c, gx, gz); }   /* 見失ったら1台ずつ別の所を探す (c.sx) */
@@ -28988,6 +28988,7 @@ function polDrive(c, dt, i) {
       c.tailT = (c.tailT || 0) + dt; if (c.tailT > 3.5 + (c.ph % 2)) { c.tailT = 0; const nt = (POL.nTurn = (POL.nTurn || 0) + 1) % 3; c.role = nt === 0 ? 'pass' : nt === 1 ? 'ram' : POL.star >= 2 ? 'pit' : 'pass'; c.cut = 0; c.pitT = 0; c.pitInit = false; } }   /* しばらく付いたら、前に回るか横に並ぶ */
     }
     if (!polSegOnRoad(c.x, c.z, tx, tz)) { if (rel > 0) { tx = px + prx * side * (BB.hw + 2.5); tz = pz + prz * side * (BB.hw + 2.5); } else { tx = px - pfx * (BB.hl + 4); tz = pz - pfz * (BB.hl + 4); } }   /* 正面から突っ込まない */
+    if (POL.stillT > 5 && !(c.slot && POL.surround)) { tx = bcx + prx * side * (BB.hw + c.hw + 1.2); tz = bcz + prz * side * (BB.hw + c.hw + 1.2); const dg = Math.hypot(tx - c.x, tz - c.z); vT = dg < 2 ? 0 : Math.min(vmax, 1.5 + dg * 0.6); }   /* 止まったまま 5秒: 前後の持ち場 (12〜16m 離れる) ではなく、バスのすぐ横へ寄せて止める (確保できる所まで来なかった、qa 11周目) */
     c.path = null;
   } else if (c.path) {
     /* 道の点をたどる: 今いる所に一番近い点 (少し先まで) から、速さに応じた先の点を見てハンドル、先の曲がり具合で速さ */
@@ -29199,7 +29200,8 @@ function policeUpdate(dt) {
   /* 台数を合わせる: 足りなければ遠くに出す (0.8秒に1台まで) */
   const want = POL.MAXC[POL.star] + (POL.star === 1 && POL.chaseT > 12 ? 1 : 0); const active = POL.cars.filter(c => !c.leave);   /* 星1 でも追跡が 12秒続くと応援が1台来る (挟めるように) */
   POL.spawnT -= dt;
-  if (active.length < want && POL.spawnT <= 0 && !POL.search) {   /* 捜索中は新しく出さない (今の位置の近くに出すと、見失ったのに見つかってしまう) */ POL.spawnT = 0.8; const roles = ['tail', 'ram', 'pass', 'ram', 'tail', 'pass', 'ram']; const nr = roles[active.length % roles.length]; polSpawn(nr); }
+  const extra = POL.stillT > 10 && !active.some(c => Math.hypot(c.x - S.x, c.z - S.z) < 11) ? 1 : 0;   /* 止まったまま 10秒、すぐ近くに1台もいない (近くの車が引っかかって来られない): 1台足して確保に来させる (qa 11周目) */
+  if (active.length < want + extra && POL.spawnT <= 0 && !POL.search) {   /* 捜索中は新しく出さない (今の位置の近くに出すと、見失ったのに見つかってしまう) */ POL.spawnT = 0.8; const roles = ['tail', 'ram', 'pass', 'ram', 'tail', 'pass', 'ram']; const nr = roles[active.length % roles.length]; polSpawn(nr); }
   if (active.length > want + 1 + active.filter(c => c.lurk || c.dash).length) { const far = active.filter(c => !c.lurk && !c.dash).sort((a, b) => Math.hypot(b.x - S.x, b.z - S.z) - Math.hypot(a.x - S.x, a.z - S.z))[0]; far.leave = true; far.siren = false; }
   /* 星4〜: 前の道を2台でふさぐ (20秒に1回) */
   POL.blockT -= dt; if (POL.star >= 2 && POL.seen && !POL.search && POL.blockT <= 0 && S.v > 8) {   /* 待ち伏せ・道をふさぐのは場所が分かっている時だけ */ POL.blockT = 20; const n = polNearest(S.x + Math.sin(S.h) * 130, S.z + Math.cos(S.h) * 130, Math.sin(S.h), Math.cos(S.h));
@@ -29208,6 +29210,8 @@ function policeUpdate(dt) {
   /* 先回り: 星が付いて約6秒後から、約22秒ごとに1回、横道で待ち伏せするパトカーを足す (待っている間・飛び出している間は次を出さない) */
   if (POL.icT === undefined || POL.star === 0) POL.icT = 6; POL.icT -= dt;
   if (POL.star >= 1 && POL.seen && !POL.search && POL.icT <= 0 && !POL.cars.some(c => c.lurk || c.dash)) POL.icT = polIntercept() ? 22 : 3;
+  /* 止まったまま 5秒: 道をふさいでいる2台もふさぐのをやめて確保に来る (星3 は3台までなので、2台が壁だと確保に来る車が足りず、壁の前で止まると捕まらなかった、qa 10周目) */
+  POL.stillT = Math.abs(S.v) < 2 ? (POL.stillT || 0) + dt : 0; if (POL.stillT > 5) for (const c of POL.cars) if (c.wall && !c.leave) { c.wall = false; c.role = 'tail'; c.path = null; c.planT = 0; c.siren = true; }
   polTeam(dt); polSurroundSlots();
   /* 動かす */
   for (let i = 0; i < POL.cars.length; i++) { const c = POL.cars[i]; polDrive(c, dt, i); }
@@ -29221,7 +29225,7 @@ function policeUpdate(dt) {
   polYield(dt);
   /* 確保: ほぼ止まっていて、パトカーに囲まれている */
   const cr = onCarriageway(S.x, S.z, 0.5) || arcIn ? 11 : 26; let close = 0; for (const c of POL.cars) if (!c.leave && !c.dead && Math.hypot(c.x - S.x, c.z - S.z) < cr) close++;   /* 歩道・空き地に止まった: パトカーは車道から近くまで (降りて行く距離) */
-  if (POL.star > 0 && Math.abs(S.v) < 1.6 && close >= Math.min(2, POL.MAXC[POL.star])) POL.bustT += dt; else POL.bustT = Math.max(0, POL.bustT - dt * 2);
+  if (POL.star > 0 && Math.abs(S.v) < 1.6 && (close >= Math.min(2, POL.MAXC[POL.star]) || POL.stillT > 8 && close >= 1)) POL.bustT += dt;   /* 8秒止まったままなら、すぐ横の1台でも確保 (2台目が来ないと捕まらなかった、qa 11周目) */ else POL.bustT = Math.max(0, POL.bustT - dt * 2);
   if (POL.bustT > 4) { POL.busted = 3.2;   /* 4秒止まったまま囲まれたら (2.5秒ではぶつかって止まった直後に捕まっていた、qa 9周目) */ POL.bustT = 0; POL.ev.bust = (POL.ev.bust || 0) + 1; polMsg('確保', 3, true); }
   puUpdate(dt); polSirens(dt); polLights(); polHud();
   const ms = performance.now() - t0; POL.ms = ms; POL.msMax = Math.max(POL.msMax * 0.995, ms);
