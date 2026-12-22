@@ -606,6 +606,16 @@ THREE.ShaderChunk.lights_pars_begin = LVFS_GLSL + THREE.ShaderChunk.lights_pars_
     .replace('radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness );', 'radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ) * mix( 1.0, lvSkyVis, 0.7 );'); }
 for (const k of ['standard', 'physical', 'phong', 'lambert', 'toon']) Object.assign(THREE.ShaderLib[k].uniforms, { lvFS: { value: LVFS.tex }, lvFSa: { value: LVFS.a }, lvFSb: { value: LVFS.b }, lvFSc: { value: LVFS.c }, lvFSd: { value: LVFS.d }, lvFSe: { value: LVFS.e },
   lvHM: { value: LVFS.htex }, lvHMa: { value: LVFS.ha }, lvHMb: { value: LVFS.hb }, lvHMc: { value: LVFS.hc } });
+/* 遠くの建物の軽い材質 (CLOD、Lambert) の環境光: Lambert は scene.environment を受けないので、日陰の壁が近くの材質の6割ほどの明るさに黒く沈んでいた。
+   環境光を6方向 (±x ±y ±z) の色にして (CLOD.envBake)、面の向きで混ぜて足す */
+LVFS.env6 = Array.from({ length: 6 }, () => new THREE.Vector4());
+THREE.ShaderChunk.lights_pars_begin = `#ifdef CLOD_ENV
+uniform vec4 lvEnv6[6];
+vec3 lvEnvC(vec3 vn){ vec3 n = normalize((vec4(vn, 0.0) * viewMatrix).xyz), q = n * n; return (n.x > 0.0 ? lvEnv6[0].rgb : lvEnv6[1].rgb) * q.x + (n.y > 0.0 ? lvEnv6[2].rgb : lvEnv6[3].rgb) * q.y + (n.z > 0.0 ? lvEnv6[4].rgb : lvEnv6[5].rgb) * q.z; }
+#endif
+` + THREE.ShaderChunk.lights_pars_begin;
+THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace('vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );', 'vec3 irradiance = getAmbientLightIrradiance( ambientLightColor );\n#ifdef CLOD_ENV\n\tirradiance += lvEnvC( geometryNormal ) * CLOD_ENV * lvSkyVis;\n#endif');
+THREE.ShaderLib.lambert.uniforms.lvEnv6 = { value: LVFS.env6 };
 window.__lvfs = LVFS;   /* テスト用: window.__lvfs.c[3] = 0 で遠くの影なし、window.__lvfs.hc[2] = 0 で通りの谷の暗さなし */
 /* ---------------- 夜の街灯の明かり (LVLAMP) ----------------
    前は灯の下に足し算の丸い光だまり (半径 14m・不透明度 0.4) を置くだけで、灯と灯の間の車道は真っ暗、路面の色も見ていなかった。
@@ -1154,7 +1164,7 @@ function brefPatch(sh, kind) {
   const apply = kind === 'fz' ? `{ vec4 bI = fzInfoS(vMapUv); float bm = fzWin(bI, max(fwidth(bI.g) * 0.6, 1e-4), max(fwidth(bI.b) * 0.6, 1e-4));
   float bv = 1.0 - smoothstep(1.2, 2.5, max(fwidth(vMapUv.x), fwidth(vMapUv.y)) * ${FZ_PAGE / 2}.0); bm *= bv;   /* 窓の位置の絵の1画素が画面の画素より小さい遠くでは消す (ちらつき止め) */
   /* 窓の位置の絵が無い面 (細かく描かない大きい面) と遠く: 外壁の絵の暗い青みの所をガラスとみなす (mipmap で遠くは窓の割合に応じて薄く) */
-  vec3 bc = texture2D(map, vMapUv).rgb; float bl = dot(bc, vec3(0.299, 0.587, 0.114));
+  vec3 bc = fzMapC; float bl = dot(bc, vec3(0.299, 0.587, 0.114));
   float hm = (1.0 - smoothstep(0.05, 0.12, bl)) * smoothstep(0.0, 0.02, bc.b - bc.r * 0.95);
   bm = max(bm, hm * (vFz.x > 3.5 && bv > 0.5 ? 0.0 : 1.0));   /* vFz.x = 1m の画素数。4 以上の面には窓の位置の絵があるので、近くでは壁の暗い所をガラスとみなさない (黒っぽい壁の裾がぼんやり映り込んで、ぼけた板に見えていた) */
   if (bm > 0.01) { vec3 N = vec3(-vFz2.w, 0.0, vFz2.z), Tf = vec3(vFz2.z, 0.0, vFz2.w), V = normalize(vFzW - cameraPosition); if (dot(N, V) > 0.0) N = -N;
@@ -1317,7 +1327,10 @@ function fzFace(g, gl, f, sp) {
   const num = (v, span) => { if (typeof v === 'number') return v >= 0 ? v : span + v; const s = String(v); let m = s.match(/^f(\d+)([+-][\d.]+)?$/); if (m) return floorY(+m[1]) + (m[2] ? +m[2] : 0); if (s.endsWith('%')) return span * parseFloat(s) / 100; if (s === 'top') return T; m = s.match(/^top([+-][\d.]+)$/); if (m) return T + +m[1]; return +s; };
   const U = v => num(v, L), Y = v => num(v, T);
   const R = (u0, u1, y0, y1) => [ox + u0 * px, oy + (H - y1) * px, (u1 - u0) * px, (y1 - y0) * px];
-  const fill = (c, u0, u1, y0, y1, ctx = g) => { ctx.fillStyle = c; const r = R(u0, u1, y0, y1); ctx.fillRect(r[0], r[1], r[2], r[3]); };
+  /* 近くで見る面: 四角のふちを画素の升目にそろえる (ずれは最大 7〜10cm)。升目の途中のふちは半端な色の画素になり、近くでにじんで見える。シェーダー (facade3d.js の fzTex) がこの升目のふちをくっきり読む */
+  const snap = px >= 4 && !MOB, S1 = v => snap ? Math.round(v) : v, SU = u => snap ? (Math.round(ox + u * px) - ox) / px : u, SY = y => snap ? H - (Math.round(oy + (H - y) * px) - oy) / px : y;
+  const Rs = (u0, u1, y0, y1) => { const r = R(u0, u1, y0, y1); if (!snap) return r; const x = Math.round(r[0]), y = Math.round(r[1]); return [x, y, Math.max(r[2] > 0.3 ? 1 : 0, Math.round(r[0] + r[2]) - x), Math.max(r[3] > 0.3 ? 1 : 0, Math.round(r[1] + r[3]) - y)]; };
+  const fill = (c, u0, u1, y0, y1, ctx = g) => { ctx.fillStyle = c; const r = Rs(u0, u1, y0, y1); ctx.fillRect(r[0], r[1], r[2], r[3]); };
   const A = fzAge(sp, f.s), base = f.pl ? '#a2a39f' : A.base;
   g.save(); g.beginPath(); g.rect(ox, oy, L * px, (H - Y0) * px); g.clip(); gl.save(); gl.beginPath(); gl.rect(ox, oy, L * px, (H - Y0) * px); gl.clip();
   fill(fzCol(base), 0, L, Y0, H);
@@ -1368,18 +1381,18 @@ function fzFace(g, gl, f, sp) {
       const w3 = f.w3 && !a.wx && !a.wz, G_ = g, GL_ = gl; if (w3 && !f.wins) f.wins = [];   /* 窓を立体にする面: 窓の記録だけ残して絵は描かない */
       /* 夜の窓の色: 窓の位置から決める (rnd() の並びを変えると昼の外壁が変わるので使わない)。事務所 = 白、マンション (warm) = 暖色、ときどき別の色 */
       const lcOf = r => { if (lc0) return lc0; const q = Math.abs(Math.sin(r[0] * 12.9898 + r[1] * 78.233 + f.seed) * 43758.5453) % 1; if (sp.warm && !a.lit && (q * 7.13) % 1 > 0.7) return '#000000';   /* マンションは点々と (3割は消灯) */ return sp.warm ? (q < 0.12 ? '#dfe8ff' : q < 0.55 ? '#ffa858' : '#ffc888') : (q < 0.72 ? '#eef4ff' : q < 0.9 ? '#fff2dc' : '#ffd49a'); };
-      for (const rw of rows) for (const ce of cells) { const [y0, y1] = rw, [c0, c1] = ce;
+      for (const rw of rows) for (const ce of cells) { let [y0, y1] = rw, [c0, c1] = ce;
         if (f.H < 14) (f.wr || (f.wr = [])).push(c0, c1, y0, y1);   /* 低い建物の窓の位置 (面の座標)。住宅の雨戸・扉・ベランダを窓に合わせる (houses.js) */
-        let W3 = null; if (w3) { W3 = { c0, c1, y0, y1, fc: a.frame || '#9aa0a4', gc, fw, mull: a.mull || 0, hmull: a.hmull || 0, tr: a.tr || 0, cfr: 0, gq: op === 'glass', rec: a.rec ?? (op === 'glass' ? 0.05 : fw <= 0.05 ? 0.05 : 0.15), lits: [] }; f.wins.push(W3); g = FZ_NUL; gl = FZ_NUL; }
-        fill(fc, c0 - fw, c1 + fw, y0 - fw, y1 + fw);
+        let W3 = null; if (w3) { W3 = { c0, c1, y0, y1, fc: a.frame || '#9aa0a4', gc, fw, mull: a.mull || 0, hmull: a.hmull || 0, tr: a.tr || 0, cfr: 0, gq: op === 'glass', rec: a.rec ?? (op === 'glass' ? 0.05 : fw <= 0.05 ? 0.05 : 0.15), lits: [] }; f.wins.push(W3); g = FZ_NUL; gl = FZ_NUL; } else if (snap) { c0 = SU(c0); c1 = Math.max(SU(c1), c0 + 1 / px); y0 = SY(y0); y1 = Math.max(SY(y1), y0 + 1 / px); }
+        { const fp = snap ? Math.max(1, Math.round(fw * px)) / px : fw; g.globalAlpha = snap ? Math.min(1, Math.max(0.55, fw * px)) : 1; fill(fc, c0 - fp, c1 + fp, y0 - fp, y1 + fp); g.globalAlpha = 1; }   /* 枠が1画素より細い時は、その分だけ壁の色をまぜる */
         const r = R(c0, c1, y0, y1), k = 0.85 + rnd() * 0.3; if (lo) { g.fillStyle = fzCol(gc, 1.15 * k); g.fillRect(r[0], r[1], r[2], r[3] * 0.5); g.fillStyle = fzCol(gc, 0.85 * k); g.fillRect(r[0], r[1] + r[3] * 0.5, r[2], r[3] * 0.5); }   /* 遠くの面: 窓は数画素なのでグラデーションの代わりに上下2色 */
         else { const gr = g.createLinearGradient(0, r[1], 0, r[1] + r[3]); gr.addColorStop(0, fzCol(gc, 1.7 * k)); gr.addColorStop(0.55, fzCol(gc, 1.0 * k)); gr.addColorStop(1, fzCol(gc, 0.75 * k)); g.fillStyle = gr; g.fillRect(r[0], r[1], r[2], r[3]); }
-        let cfr = 0; if (rnd() < (a.curtain ?? 0.25)) { cfr = 0.2 + rnd() * 0.7; g.fillStyle = 'rgba(214,206,188,0.75)'; g.fillRect(r[0], r[1], r[2], r[3] * cfr); } if (W3) W3.cfr = cfr;
+        let cfr = 0; if (rnd() < (a.curtain ?? 0.25)) { cfr = 0.2 + rnd() * 0.7; g.fillStyle = 'rgba(214,206,188,0.75)'; g.fillRect(r[0], r[1], r[2], S1(r[3] * cfr)); } if (W3) W3.cfr = cfr;
         if (fzInfoCur && !W3) { const gq = op === 'glass', cw = gq ? (c1 - c0) / Math.max((a.mull || 0) + 1, Math.round((c1 - c0) / 4)) : ce[3];   /* 窓の奥行き: ガラスのくぼみ (rec m)、部屋の区画、カーテンの範囲 */
           fzInfoRect(fzInfoCur, ox, oy, px, H, c0, c1, y0, y1, gq ? 1 : 0, gq ? cw : c1 - c0, a.rec ?? (gq ? 0.05 : fw <= 0.05 ? 0.05 : 0.15), cfr); }
-        const mull = a.mull || 0; g.fillStyle = fc; for (let m = 1; m <= mull; m++) g.fillRect(r[0] + r[2] * m / (mull + 1) - Math.max(1, px * 0.03), r[1], Math.max(1, px * 0.06), r[3]);
-        if (a.tr) g.fillRect(r[0], r[1] + r[3] * a.tr, r[2], Math.max(1, px * 0.06));
-        if (a.hmull) for (let y = 1; y <= a.hmull; y++) g.fillRect(r[0], r[1] + r[3] * y / (a.hmull + 1), r[2], Math.max(1, px * 0.06));
+        const mull = a.mull || 0; g.fillStyle = fc; for (let m = 1; m <= mull; m++) g.fillRect(S1(r[0] + r[2] * m / (mull + 1) - (snap ? 0.5 : Math.max(1, px * 0.03))), r[1], S1(Math.max(1, px * 0.06)), r[3]);
+        if (a.tr) g.fillRect(r[0], S1(r[1] + r[3] * a.tr), r[2], S1(Math.max(1, px * 0.06)));
+        if (a.hmull) for (let y = 1; y <= a.hmull; y++) g.fillRect(r[0], S1(r[1] + r[3] * y / (a.hmull + 1)), r[2], S1(Math.max(1, px * 0.06)));
       /* 1階の店の明かり (夜の光の絵だけ、昼の絵と rnd() の並びは変えない): 一面の平らな板にせず、奥は少し暗く、天井の照明の帯・棚や商品の影・床の明るみを描く */
       const shopLit = (x, y, w, h, col, kk) => { if (W3) { if (col !== '#000000') W3.lits.push([(x - r[0]) / r[2], (y - r[1]) / r[3], w / r[2], h / r[3], col, kk, 1]); return; } if (col === '#000000') return; spillFace(f, (x - ox) / px, w / px, H - (y + h - oy) / px, col, kk); let s = Math.abs(Math.sin(x * 0.731 + y * 1.37 + f.seed) * 43758.5453) % 1; const hr = () => (s = (s * 9301 + 0.49297) % 1);
         gl.fillStyle = fzCol(col, kk * 0.6); gl.fillRect(x, y, w, h);
@@ -1393,7 +1406,7 @@ function fzFace(g, gl, f, sp) {
         if (q < (sp.warm ? 0.12 : 0.3)) { const st = Math.max(2, px * 0.08); gl.fillStyle = 'rgba(0,0,0,0.42)'; for (let yy = y; yy < y + h; yy += st) gl.fillRect(x, yy, w, st * 0.45); }
         else if (sp.warm && q < 0.5) { const a0 = 0.32 + (q * 13 % 1) * 0.12, a1 = a0 + 0.22; gl.fillStyle = fzCol(col, kk * 0.32, 1); gl.fillRect(x, y, w * a0, h); gl.fillRect(x + w * a1, y, w * (1 - a1), h); }
         else if (q > 0.9) { gl.fillStyle = 'rgba(0,0,0,0.62)'; gl.fillRect(x, y, w, h); } };
-        g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(r[0], r[1], r[2], Math.max(1, px * 0.14));
+        g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(r[0], r[1], r[2], S1(Math.max(1, px * 0.14)));
         if (op === 'glass' && (a.mull || a.hmull || r[3] > fh * px * 1.5 || r[2] > 8 * px) && a.lit !== 1) {   // 大きなガラス面: 枠ごと・階ごとに一部だけ灯る (面全体が光らないように)
           const nx = Math.max((a.mull || 0) + 1, Math.round(r[2] / (4 * px))), ny = Math.max((a.hmull || 0) + 1, Math.round(r[3] / (fh * px)));
           for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) if (rnd() < litp * 0.8) { const kk = 0.45 + rnd() * 0.4; if (y0 < 1.2 && iy === ny - 1) shopLit(r[0] + r[2] * ix / nx, r[1] + r[3] * iy / ny, r[2] / nx, r[3] / ny, lcOf([r[0] + ix, r[1] + iy]), kk); else winLit(r[0] + r[2] * ix / nx, r[1] + r[3] * iy / ny, r[2] / nx, r[3] / ny, lcOf([r[0] + ix, r[1] + iy]), kk); }
@@ -9425,15 +9438,26 @@ function updateImCull() {
 /* 遠くの建物は軽い材質で描く (PC・昼): 外壁の窓を計算する材質 (PLATEAU の自動の窓 USE_FAC・外壁の指定の建物・窓の映り込み) は1画素ごとの計算が重く、
    GPU の時間の多くがこれだった (同じ場所で建物を全部 Lambert にすると 約60→34ms、200m より遠い建物だけで 約10ms 減る)。
    200m より遠い建物は同じ外壁の絵の Lambert で描く (遠いので窓の細かい計算の差は見えない)。夜・夕方は窓の明かりが消えるので替えない。0.5秒ごとに見直す */
-const CLOD = { list: [], n: -1, t: -1e9, cheap: new Map(), D: 200 }; window.__clod = CLOD;   /* テスト用: window.__clod.D = 1e9 で替えない */
+const CLOD = { list: [], n: -1, t: -1e9, cheap: new Map(), D: 200, px: 1e9, pz: 1e9, env: null }; window.__clod = CLOD;   /* テスト用: window.__clod.D = 1e9 で替えない */
+/* 環境光 (scene.environment) を白い面6枚 (±x ±y ±z 向き) に当てて明るさを読む。時間帯・天気で環境光が変わった時に1回だけ */
+CLOD.envBake = () => {
+  const g = new THREE.BufferGeometry(), P = [], N = [], I = []; [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].forEach((n, i) => { P.push(i, 0, -1, i + 1, 0, -1, i + 1, 1, -1, i, 1, -1); for (let k = 0; k < 4; k++) N.push(...n); I.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); });
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setIndex(I);
+  const sc = new THREE.Scene(), m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 }), cam = new THREE.OrthographicCamera(0, 6, 1, 0, 0.1, 10), rt = new THREE.WebGLRenderTarget(6, 1, { type: THREE.FloatType }), prev = renderer.getRenderTarget(), au = renderer.shadowMap.autoUpdate, sk = LVFS.hc[2], px = new Float32Array(24);
+  sc.environment = scene.environment; const q = new THREE.Mesh(g, m); q.frustumCulled = false; sc.add(q); LVFS.hc[2] = 0; renderer.shadowMap.autoUpdate = false;
+  try { renderer.setRenderTarget(rt); renderer.render(sc, cam); renderer.readRenderTargetPixels(rt, 0, 0, 6, 1, px); for (let i = 0; i < 6; i++) LVFS.env6[i].set(px[i * 4], px[i * 4 + 1], px[i * 4 + 2], 0).multiplyScalar(Math.PI); }
+  finally { renderer.setRenderTarget(prev); renderer.shadowMap.autoUpdate = au; LVFS.hc[2] = sk; rt.dispose(); g.dispose(); m.dispose(); }
+};
 function updateCityLod() {
-  const now = performance.now(); if (MOB || now - CLOD.t < 500) return; CLOD.t = now;
+  const now = performance.now(), jump = Math.hypot(camera.position.x - CLOD.px, camera.position.z - CLOD.pz) > 60;   /* カメラが飛んだ時 (復帰・視点の切り替え・撮影) は待たずに見直す (目の前の建物が軽い材質のまま映らないように) */
+  if (MOB || now - CLOD.t < 500 && !jump) return; CLOD.t = now; CLOD.px = camera.position.x; CLOD.pz = camera.position.z;
+  if (CLOD.env !== scene.environment && NIGHT < 0.05) { CLOD.env = scene.environment; CLOD.envBake(); }
   if (CLOD.n !== scene.children.length) { CLOD.n = scene.children.length; const ms = new Set([...cityMats, ...fzMats]), had = new Map(CLOD.list.map(e => [e.o, e.m])); CLOD.list = [];
     for (const o of scene.children) { const m = had.get(o) || o.material; if (o.isMesh && !o.isInstancedMesh && ms.has(m)) CLOD.list.push({ o, m }); } }
   const P = camera.position, day = NIGHT < 0.05;
   for (const e of CLOD.list) { const s = e.o.geometry.boundingSphere; let w = e.m;
-    if (day && s && s.center.distanceTo(P) - s.radius > CLOD.D) { w = CLOD.cheap.get(e.m); if (!w) { w = new THREE.MeshLambertMaterial({ map: e.m.map, color: e.m.color, side: e.m.side });
-      if (e.m.defines && 'USE_LOWW' in e.m.defines) { w.defines = { USE_LOWW: '' }; w.onBeforeCompile = e.m.userData.lowwBC; w.customProgramCacheKey = () => 'lowwL'; } else wallToneWrap(w);   /* 低い塀の描き方 (lowWall) は遠くでも同じにする (切り替わりで色が変わらない) */
+    if (day && s && s.center.distanceTo(P) - s.radius > CLOD.D) { w = CLOD.cheap.get(e.m); if (!w) { w = new THREE.MeshLambertMaterial({ map: e.m.map, color: e.m.color, side: e.m.side }); w.defines = { CLOD_ENV: (e.m.envMapIntensity ?? 1).toFixed(3) };
+      if (e.m.defines && 'USE_LOWW' in e.m.defines) { w.defines.USE_LOWW = ''; w.onBeforeCompile = e.m.userData.lowwBC; w.customProgramCacheKey = () => 'lowwL'; } else wallToneWrap(w);   /* 低い塀の描き方 (lowWall) は遠くでも同じにする (切り替わりで色が変わらない) */
        CLOD.cheap.set(e.m, w); } }
     if (e.o.material !== w) e.o.material = w; }
 }
@@ -17891,16 +17915,19 @@ attribute vec2 aFace; attribute vec4 aFz; attribute vec4 aFz2; varying vec3 vFzW
       .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
 vFzW = (modelMatrix * vec4(transformed, 1.0)).xyz; vFace = aFace; vFz = aFz; vFz2 = aFz2;`);
     sh.fragmentShader = sh.fragmentShader.replace('#include <map_pars_fragment>', '#include <map_pars_fragment>\n' + FZ3D_GLSL)
-      .replace('#include <map_fragment>', `#include <map_fragment>
+      .replace('#include <map_fragment>', `fzMapC = fzTex(vMapUv, dFdx(vMapUv), dFdy(vMapUv)); diffuseColor.rgb *= fzMapC;
 fz3d(diffuseColor.rgb, vMapUv);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 roughnessFactor = mix(roughnessFactor, 0.12, fzSmooth * fzNear);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 if (fzNear > 0.0) { vec3 nw = normalize(fzTW * fzNt.x + vec3(0.0, 1.0, 0.0) * fzNt.y + fzNW * fzNt.z); normal = normalize(mix(normal, normalize((viewMatrix * vec4(nw, 0.0)).xyz), fzNear)); }`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+/* 夜の光の絵は半分の細かさなので、窓のふちで光が外壁へ 30cm ほどにじんでいた。窓のまわりでは、壁は窓から離れる向き・ガラスは窓の中の向きに少しずらして読む */
+if (fzNear > 0.0 && fzI0.r > 0.5 / 255.0) { vec2 q = vec2(fzI0.g - 0.5, 0.5 - fzI0.b), ot = sign(q) * step(vec2(0.25), abs(q)); vec3 eO = emissive * texture2D(emissiveMap, vMapUv + ot * 2.5 / ${FZ_PAGE}.0).rgb; eO *= 1.0 - max(fzWin(fzInfoS(vMapUv + ot * 2.5 / ${FZ_PAGE}.0), 1e-4, 1e-4), fzWin(fzInfoS(vMapUv + ot * 4.5 / ${FZ_PAGE}.0), 1e-4, 1e-4)); /* ずらした先がとなりの窓なら光らせない */ totalEmissiveRadiance = mix(totalEmissiveRadiance, eO, fzNear);
+  fzUvG -= clamp(q * 8.0, -1.0, 1.0) * 1.5 / ${FZ_PAGE}.0; }
 if (fzNear > 0.0 && fzGlass > 0.0) { vec3 eG = emissive * texture2D(emissiveMap, fzUvG).rgb * fzNightK; totalEmissiveRadiance = mix(totalEmissiveRadiance, eG, fzGlass * fzNear); totalEmissiveRadiance += fzDayEm * fzNear * (1.0 - uNight); }`);
   };
-  m.customProgramCacheKey = () => 'fz3d1';
+  m.customProgramCacheKey = () => 'fz3d2';
 }
 function fz3dFrame() {   /* 毎フレーム: テスト用の切り替え (window.__app.fz3d(on)) を出す、近くの出っ張り (fzRelief) を出し入れ */
   const A = window.__app; if (A && !A.fz3d) Object.assign(A, { fz3d: on => { FZ3D.on = on; FZ3D.u.uFz3D.value = on ? 1 : 0; }, FZ3D, FZR, fzRelief: on => { FZR.on = on; fzReliefAll(); } });
@@ -17917,7 +17944,7 @@ function fzInfoRect(buf, ox, oy, px, H, c0, c1, y0, y1, kind, am, dep, cfr) {
   const R = 1 + kind * 128 + Math.min(7, Math.round(dep / 0.05)) * 16 + Math.min(7, Math.round(cfr * 8)) * 2, A = Math.max(1, Math.min(255, Math.round(am * 20)));
   for (let j = iy0; j <= iy1; j++) { const y = H - (2 * j + 1 - oy) / px, B = Math.round(255 * Math.min(1, Math.max(0, 0.25 + 0.5 * (y - y0) / (y1 - y0))));
     for (let i = ix0; i <= ix1; i++) { const u = (2 * i + 1 - ox) / px, q = (j * S + i) * 4, inside = u >= c0 && u <= c1 && y >= y0 && y <= y1;
-      if (!inside && buf[q]) continue;
+      if (!inside && buf[q]) { const g = buf[q + 1], b = buf[q + 2]; if ((g >= 64 && g <= 191 && b >= 64 && b <= 191) || i < ix0 + M - 1 || i > ix1 - M + 1 || j < iy0 + M - 1 || j > iy1 - M + 1) continue; }   /* 余白が重なる所: すぐ隣の画素はその窓のものにする (近い窓どうしで角が欠けていた) */
       buf[q] = R; buf[q + 1] = Math.round(255 * Math.min(1, Math.max(0, 0.25 + 0.5 * (u - c0) / (c1 - c0)))); buf[q + 2] = B; buf[q + 3] = A; } }
 }
 /* 部屋の中の絵 (外壁の指定の建物 fz3d と、自動の外壁 fac3d で共通) */
@@ -18024,12 +18051,28 @@ float fzHeight(vec2 p, float mt, float pan, float fh, out float joint, out vec2 
   } else if (mt < 6.5) {          /* 吹き付け・しっくい: 細かいざらつき */
     tilt = (vec2(fzH(floor(p * 40.0)), fzH(floor(p * 40.0) + 7.0)) - 0.5) * 0.06;
   } else if (mt < 7.5) {          /* サイディング: 455 ごとの重ね、3m ごとの縦目地 */
-    float f = fract(p.y / 0.455); h = f * 0.012; joint = max(1.0 - smoothstep(0.0, 0.03, f), fzJ(p.x, 3.03, 0.01));
+    tilt = vec2(0.0, -0.026); joint = max(fzJ(p.y, 0.455, 0.014), fzJ(p.x, 3.03, 0.01));   /* 重ねの傾きは一定の値で。高さの段にすると、段をまたぐ画素だけ極端に傾いて白い点線が出ていた */
   } else {                        /* 波板・リブ */
     h = 0.02 * sin(p.x / pan * 6.2832);
   }
   return h;
 }
+/* 外壁の絵を、近くで見てもふちがくっきりするように読む。絵は 1m に 5〜7 画素なので、普通の拡大 (線形補間) では窓・帯・店先のふちが 20〜40cm の幅でにじんでいた。
+   fzFace が四角を画素の升目にそろえて描くので、色の差が大きい画素の境目は画面の1画素の幅で切り替える。色の差が小さい所 (汚れ・陰のむら) は線形補間のまま。
+   行ごとに横→縦の順にまぜるので継ぎ目は出ない。ななめに見て横だけ縮む所は、横は異方性フィルター・縦だけくっきり。遠くは今までどおり mipmap */
+vec3 fzMix(vec3 a, vec3 b, float t, float w) {
+  vec3 d = b - a; float k = smoothstep(0.006, 0.03, dot(d, d) / (max(dot(a, a), dot(b, b)) + 2e-3));
+  return mix(a, b, mix(t, clamp((t - 0.5) / max(w, 1e-3) + 0.5, 0.0, 1.0), k)); }
+vec3 fzTex(vec2 uv, vec2 dx, vec2 dy) {
+  vec2 S = vec2(textureSize(map, 0)), w = vec2(length(vec2(dx.x, dy.x)), length(vec2(dx.y, dy.y))) * S; vec3 base = textureGrad(map, uv, dx, dy).rgb;
+  if (w.y >= 1.0) return base;
+  vec2 p = uv * S - 0.5, f = fract(p); ivec2 i = ivec2(floor(p)), m = ivec2(S) - 1; float kx = smoothstep(0.7, 1.0, w.x); vec3 a = vec3(0.0), b = a;
+  if (kx < 1.0) { ivec2 i0 = clamp(i, ivec2(0), m), i1 = clamp(i + 1, ivec2(0), m);
+    a = fzMix(texelFetch(map, i0, 0).rgb, texelFetch(map, ivec2(i1.x, i0.y), 0).rgb, f.x, w.x); b = fzMix(texelFetch(map, ivec2(i0.x, i1.y), 0).rgb, texelFetch(map, i1, 0).rgb, f.x, w.x); }
+  if (kx > 0.0) { vec2 gx = vec2(dx.x, 0.0), gy = vec2(dy.x, 0.0); float y0 = (float(i.y) + 0.5) / S.y;
+    a = mix(a, textureGrad(map, vec2(uv.x, y0), gx, gy).rgb, kx); b = mix(b, textureGrad(map, vec2(uv.x, y0 + 1.0 / S.y), gx, gy).rgb, kx); }
+  return mix(fzMix(a, b, f.y, w.y), base, smoothstep(0.7, 1.0, w.y)); }
+vec3 fzMapC; vec4 fzI0 = vec4(0.0);
 float fzBox(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 /* info の値: x = R (種類・くぼみ・カーテン)、y,z = 窓の中の位置 (0.25〜0.75 が窓)、w = 幅 */
 float fzWin(vec4 I, float wg, float wb) { return step(0.5 / 255.0, I.r) * fzBox(I.g, 0.25, 0.75, wg) * fzBox(I.b, 0.25, 0.75, wb); }
@@ -18055,13 +18098,14 @@ void fz3d(inout vec3 col, vec2 uv) {
   float mt = vFz.z; vec2 p = vFace; float jn; vec2 tl; fzFw = max(fwidth(p.x), fwidth(p.y)); float e = max(0.003, fzFw * 0.5);
   float mod0 = mt < 1.5 ? 0.07 : mt < 2.5 ? 0.6 : mt < 3.5 ? 0.8 : mt < 4.5 ? 0.6 : mt < 5.5 ? 0.075 : mt < 6.5 ? 0.03 : 0.4;
   float fine = 1.0 - smoothstep(mod0 * 0.1, mod0 * 0.35, fzFw);
-  vec4 I0 = fzInfoS(uv);
+  vec4 I0 = fzInfoS(uv); fzI0 = I0;
   float m0 = fzWin(I0, max(fwidth(I0.g) * 0.6, 1e-4), max(fwidth(I0.b) * 0.6, 1e-4));
   if (mt > 0.5 && fine > 0.0 && m0 < 0.99) {
     float h0 = fzHeight(p, mt, vFz2.y, vFz.w, jn, tl), j2; vec2 t2;
     float hx = fzHeight(p + vec2(e, 0.0), mt, vFz2.y, vFz.w, j2, t2), hy = fzHeight(p + vec2(0.0, e), mt, vFz2.y, vFz.w, j2, t2);
     float k = fine * (1.0 - m0);
-    fzNt = normalize(vec3((-(hx - h0) / e + tl.x) * k, (-(hy - h0) / e + tl.y) * k, 1.0));
+    vec2 sl = clamp(vec2(hx - h0, hy - h0) / e, -0.45, 0.45);   /* 目地の傾きに上限 (目地をまたぐ画素だけ極端に傾いて、光の点線が出ていた) */
+    fzNt = normalize(vec3((tl - sl) * k, 1.0));
     col *= 1.0 - 0.2 * jn * k;
     if (mt > 1.5 && mt < 2.5) col *= 1.0 + (0.1 * fzH(floor(p / vec2(0.9, 1.8)) + vFz.y) - 0.05) * k;
   }
@@ -18071,7 +18115,7 @@ void fz3d(inout vec3 col, vec2 uv) {
   float pxm = vFz.x / ${FZ_PAGE}.0;
   vec2 off = vt.xy / vt.z * dep; vec2 uvG = uv + vec2(off.x, -off.y) * pxm;
   vec4 I1 = fzInfoS(uvG); float m1 = fzWin(I1, 0.012, 0.012);
-  vec3 gC = texture2D(map, uvG).rgb;
+  vec3 gC = fzTex(uvG, dFdx(uv), dFdy(uv));
   /* 枠の内側の面 (見込み): 上 (まぐさ) は暗く、横は少し暗く、下 (窓台) は明るい */
   float rs = abs(off.y) * 1.3 > abs(off.x) ? (off.y > 0.0 ? 0.55 : 0.9) : 0.72;
   /* くぼみの中の日の影 (枠の上と横の影がガラスに落ちる) */
@@ -18573,14 +18617,17 @@ function fzWinBuild(head) {
       rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * 3, f.by + y, f.o[1] + rz * u + nz * 3), new THREE.Vector3(-nx, 0, -nz)); const h = rc.intersectObjects(rcCols(), false)[0]; if (h) ds.push(3 - h.distance); }
     ds.sort((a, b) => a - b); const doff = ds.length ? Math.max(-1.0, Math.min(1.0, ds[ds.length >> 1])) : 0;
     /* となりの建物にくっついた面 (妻壁): 壁の少し外から外へ光線を当て、2.5m 以内に別の壁があれば窓は付けない (本物の妻壁に窓はない) */
+    let part = false;   /* 一部だけくっついた面 (低い建物がとなりにある高い壁など) は、窓1枚ごとに前がふさがっているか調べる */
     { let hit = 0, tot = 0; const ys = [f.T * 0.35, f.T * 0.7]; for (const u of [f.L * 0.2, f.L * 0.5, f.L * 0.8]) for (const y of ys) { tot++; rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * (doff + 0.4), f.by + y, f.o[1] + rz * u + nz * (doff + 0.4)), new THREE.Vector3(nx, 0, nz)); rc.far = 2.5; if (rc.intersectObjects(rcCols(), false)[0]) hit++; } rc.far = 6;
-      if (hit >= tot * 0.5) { FZWIN.party = (FZWIN.party || 0) + 1; continue; } }
+      if (hit === tot) { FZWIN.party = (FZWIN.party || 0) + 1; continue; } part = hit > 0; }
     const wall = lin(fzCol(fzAge(sp, f.s).base, 0.92)), fh = sp.fh || 3.5;
     /* ベランダ (fzReliefIndex と同じ決め方: 床の線の高さ 0.75〜1.5m の帯) の奥の窓は、床からの掃き出し窓にする (手すりの裏に腰窓が半分見えないように) */
     const bals = []; { const N = fzNumFn(f, sp); for (const c of fzCmds(f, sp)) { if (c[0] !== 'band') continue; const a = c[1] || {}; if (a.wx || a.wz || a.out === 0) continue; const y0 = N.Y(a.y0), y1 = N.Y(a.y1), hh = y1 - y0; if (!(hh > 0.75 && hh < 1.5) || y0 < 1.5) continue;
       const k = Math.round((y0 + 0.1 - N.gh) / N.fh) + 1; if (Math.abs(N.floorY(k) - (y0 + 0.1)) < 0.35 && (sp.warm || a.out)) bals.push([N.U(a.u0 ?? 0), N.U(a.u1 ?? f.L), y0, y1]); } }
     for (const w of f.wins) if (!w.gq) for (const b of bals) if (w.c1 > b[0] + 0.1 && w.c0 < b[1] - 0.1 && w.y0 > b[2] - 0.2 && w.y0 < b[3] + 1.2) { w.y0 = b[2] + 0.2; w.door = 1; w.cfr = Math.min(w.cfr, 0.5); break; }
-    for (const w of f.wins) { if (!(onWall(w.c0 + 0.05, w.y0 + 0.05) && onWall(w.c1 - 0.05, w.y1 - 0.05) && onWall(w.c0 + 0.05, w.y1 - 0.05) && onWall(w.c1 - 0.05, w.y0 + 0.05))) continue;
+    const shut = w => { const u = (w.c0 + w.c1) / 2, y = (w.y0 + w.y1) / 2; rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * (doff + 0.4), f.by + y, f.o[1] + rz * u + nz * (doff + 0.4)), new THREE.Vector3(nx, 0, nz)); rc.far = 2.5; const r = !!rc.intersectObjects(rcCols(), false)[0]; rc.far = 6; return r; };
+    for (const w of f.wins) { if (part && shut(w)) continue;
+      if (!(onWall(w.c0 + 0.05, w.y0 + 0.05) && onWall(w.c1 - 0.05, w.y1 - 0.05) && onWall(w.c0 + 0.05, w.y1 - 0.05) && onWall(w.c1 - 0.05, w.y0 + 0.05))) continue;
       { const a0 = Math.min(refU(w.c0), refU(w.c1)), a1 = Math.max(refU(w.c0), refU(w.c1)), b0 = w.y0 + f.by, b1 = w.y1 + f.by; if (acc.some(r => Math.min(a1, r[1]) - Math.max(a0, r[0]) > 0.1 && Math.min(b1, r[3]) - Math.max(b0, r[2]) > 0.1)) continue; acc.push([a0, a1, b0, b1]); }   /* 先に置いた窓と重なる */
       const fc = lin(fzCol(w.fc)), gc = lin(w.gc), fw = Math.max(0.03, Math.min(0.12, w.fw));
       /* 大きなガラス (glass): 絵と同じ区切り (横 約4m・縦 1階ずつ) で1枚ずつ。明かりは区切りごと */
