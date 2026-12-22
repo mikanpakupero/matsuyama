@@ -9131,7 +9131,7 @@ function applyNight() {
   if (lampPools) { lampPools.material.opacity = n >= 1 ? 0.1 : 0; lampPools.visible = n >= 1; }   /* 見えない時 (昼・夕方) は描かない (透明でも全部の三角形を描いていた) */   /* 夕方はまだ明るく路面に光だまりは見えない (点いていない灯の下にも出てしまう)。照らす光は LVLAMP、これは灯の真下の少しのにじみだけ */
   LVFS.lb[0] = n >= 1 ? 1 : 0;   /* 夜の街灯の明かり (LVLAMP) */
   nightSky.visible = n >= 1; sky.visible = n < 1;
-  for (const m of nightGlowMats) { const k = m.userData.nightK ?? 1; if (m.isMeshBasicMaterial) { m.visible = n >= 0.5 || !m.userData.nightOnly; m.opacity = (m.userData.op ?? 1) * (n >= 1 ? 1 : n); } else m.emissiveIntensity = (n >= 1 ? 1 : n * 0.3) * k; }
+  for (const m of nightGlowMats) { const k = m.userData.nightK ?? 1; if (m.isMeshBasicMaterial || m.isPointsMaterial) { m.visible = n >= 0.5 || !m.userData.nightOnly; m.opacity = (m.userData.op ?? 1) * (n >= 1 ? 1 : n); } else m.emissiveIntensity = (n >= 1 ? 1 : n * 0.3) * k; }
   sigNightSet(n);   /* 信号の灯は夜に明るく、灯の前の路面に色の明るみ */
   if (lampHalos) { lampHalos.material.opacity = n >= 1 ? 0.6 : 0; lampHalos.visible = n >= 1; }   /* にじみは夜だけ (夕方は全部の灯に出てしまう) */
   if (busLights) busLights.intensity = n >= 1 ? 70 : n * 20;   /* 160 では近くの路面が白く飛んでいた */
@@ -13254,7 +13254,7 @@ function frame(now) {
     loadStage('道路・歩道・並木を並べています…'); await loadYield();
     await buildFill(aer); tlog('buildFill'); await buildTrees(); tlog('buildTrees'); buildRoads(); tlog('buildRoads'); buildSidewalks(); tlog('buildSidewalks'); buildArcades(); tlog('buildArcades'); buildDeptRoofCourt(); buildCheckpoints(); tlog('buildCheckpoints'); if (typeof RTT !== 'undefined') await RTT.ready; progress('路面電車と駅を置いています…'); await loadYield(); buildTrams(); tlog('buildTrams'); buildDogoHonkan(); tlog('buildDogoHonkan'); addBotchan(); tlog('addBotchan'); buildShieki(); buildEkimaeRow(); buildPlazaNorth(); tlog('buildShieki'); buildSignals(); tlog('buildSignals'); buildTramStops(); tlog('buildTramStops'); buildStations(); tlog('buildStations'); buildCatenary(); tlog('buildCatenary'); progress('お城と県庁のまわりを作っています…'); await loadYield(); buildMoats(); tlog('buildMoats'); buildCastle(); tlog('buildCastle'); buildKencho(); tlog('buildKencho'); buildJRStation(); tlog('buildJRStation'); buildSubTrains(); tlog('buildSubTrains'); buildStationHall(); buildSkybridge(); buildRoofStuff(); tlog('buildRoofStuff'); buildLandmarks(); tlog('buildLandmarks'); buildHotels(); buildNhkTower(); buildMedianAndBridges(); tlog('buildMedianAndBridges');
     loadStage('街灯・看板・小物を置いています…'); await loadYield();
-    buildStreetLamps(); tlog('buildStreetLamps'); buildStreetFurniture(); tlog('buildStreetFurniture'); if (typeof buildRoadExtras === 'function') buildRoadExtras(); /* 歩道のふた・ガードレール・柵 (lanes.js) */ if (typeof buildCampusEU === 'function') { try { buildCampusEU(); } catch (e) { console.warn('campus', e); } } /* 愛媛大学の構内 (campus.js) */ buildLots(); buildHanazono(); buildFences(); buildShopSigns(); buildRedCross(); buildKenchoMae(); /* 県庁前の工事現場2か所 (kenchomae.js) */ if (typeof buildHzWestRow === 'function') buildHzWestRow(); /* 花園町の西の店の並び (hanazono_w.js) */ if (typeof buildBigBldg === 'function') buildBigBldg(); /* 大きいビルの立体の柱・梁 (bigbldg.js) */ if (typeof buildMiyuki === 'function') buildMiyuki(); /* 愛媛大学 御幸学生宿舎 (miyuki.js) */ if (typeof buildCityHall === 'function') buildCityHall(); /* 松山市役所の前 (cityhall.js) */ if (typeof buildBigStores === 'function') buildBigStores(); /* コース沿いの大型店の店構え・看板 (bigstore.js) */ if (typeof buildFujiArea === 'function') buildFujiArea(); /* フジグランの南: 軽自動車の販売店・中古品の店・西の歩道 (fujigran.js) */ if (typeof buildIyogin === 'function') buildIyogin(); if (typeof buildRelief === 'function') buildRelief(); /* 凹凸の多い建物を1棟まるごと作り直す (relief.js) */ /* 南堀端町の銀行の本社ビルの建て替え: 新南館と新本館の工事現場 (iyogin.js) */ progress('家や店先の細かい物を置いています…'); await loadYield(); if (typeof buildClutter === 'function') buildClutter(); /* 街の細かい物: 室外機・自販機・自転車・植木鉢・ベランダと物干し・ごみ置き場・メーター・広告塔の骨組み (clutter.js) */ if (typeof buildLifeProps === 'function') buildLifeProps(); /* 短いコースの店先: 立て看板・のぼり・プランター・原付 (lifeprops.js) */ if (typeof buildHouses === 'function') await buildHouses().catch(e => console.warn('houses', e)); /* 住宅地の家ごとの部品と敷地 (houses.js、近くの升目から少しずつ作る) */ if (typeof buildWorksites === 'function') buildWorksites(); /* 工事現場の誘導員・作業員・コーン・重機の動き (worksite.js) */ buildFootbridges(); buildEkiSkywalks(); if (window.BUSOPS) BUSOPS.prep(G); /* 路線運行 (busops.js): こちら側の歩道に標柱を足す */ buildBusStops(); buildTakashimayaFill(); tlog('buildCampusGround'); buildDash(); tlog('buildDash'); await buildGrass().catch(e => console.warn('grass', e)); tlog('buildGrass');
+    buildStreetLamps(); tlog('buildStreetLamps'); buildStreetFurniture(); tlog('buildStreetFurniture'); if (typeof buildRoadExtras === 'function') buildRoadExtras(); /* 歩道のふた・ガードレール・柵 (lanes.js) */ if (typeof buildCampusEU === 'function') { try { buildCampusEU(); } catch (e) { console.warn('campus', e); } } /* 愛媛大学の構内 (campus.js) */ if (typeof buildCampusMD === 'function') { try { buildCampusMD(); } catch (e) { console.warn('matsudai', e); } } /* 松山大学の構内 (matsudai.js) */ buildLots(); buildHanazono(); buildFences(); buildShopSigns(); buildRedCross(); buildKenchoMae(); /* 県庁前の工事現場2か所 (kenchomae.js) */ if (typeof buildHzWestRow === 'function') buildHzWestRow(); /* 花園町の西の店の並び (hanazono_w.js) */ if (typeof buildBigBldg === 'function') buildBigBldg(); /* 大きいビルの立体の柱・梁 (bigbldg.js) */ if (typeof buildMiyuki === 'function') buildMiyuki(); /* 愛媛大学 御幸学生宿舎 (miyuki.js) */ if (typeof buildCityHall === 'function') buildCityHall(); /* 松山市役所の前 (cityhall.js) */ if (typeof buildBigStores === 'function') buildBigStores(); /* コース沿いの大型店の店構え・看板 (bigstore.js) */ if (typeof buildFujiArea === 'function') buildFujiArea(); /* フジグランの南: 軽自動車の販売店・中古品の店・西の歩道 (fujigran.js) */ if (typeof buildIyogin === 'function') buildIyogin(); if (typeof buildRelief === 'function') buildRelief(); /* 凹凸の多い建物を1棟まるごと作り直す (relief.js) */ /* 南堀端町の銀行の本社ビルの建て替え: 新南館と新本館の工事現場 (iyogin.js) */ progress('家や店先の細かい物を置いています…'); await loadYield(); if (typeof buildClutter === 'function') buildClutter(); /* 街の細かい物: 室外機・自販機・自転車・植木鉢・ベランダと物干し・ごみ置き場・メーター・広告塔の骨組み (clutter.js) */ if (typeof buildLifeProps === 'function') buildLifeProps(); /* 短いコースの店先: 立て看板・のぼり・プランター・原付 (lifeprops.js) */ if (typeof buildHouses === 'function') await buildHouses().catch(e => console.warn('houses', e)); /* 住宅地の家ごとの部品と敷地 (houses.js、近くの升目から少しずつ作る) */ if (typeof buildWorksites === 'function') buildWorksites(); /* 工事現場の誘導員・作業員・コーン・重機の動き (worksite.js) */ buildFootbridges(); buildEkiSkywalks(); if (window.BUSOPS) BUSOPS.prep(G); /* 路線運行 (busops.js): こちら側の歩道に標柱を足す */ buildBusStops(); buildTakashimayaFill(); tlog('buildCampusGround'); buildDash(); tlog('buildDash'); await buildGrass().catch(e => console.warn('grass', e)); tlog('buildGrass');
     loadStage('車と人を街に出しています…'); await loadYield();
     try { await loadTrafficModels(); tlog('loadTrafficModels'); try { swapLotCars(); } catch (e) { console.warn('lots cars', e); } buildTraffic(MOB ? MOB_K.cars : (+new URLSearchParams(location.search).get('cars') || 60));   /* ?cars=N で交通量 (動画用) */ tlog('buildTraffic'); try { placeDealerCars(); } catch (e) { console.warn('dealer', e); } } catch (err) { console.warn('traffic', err); }
     buildPeds(MOB ? MOB_K.peds : 90); tlog('buildPeds'); buildBikes(MOB ? MOB_K.bikes : (+new URLSearchParams(location.search).get('bikes') || 100));   /* ?bikes=N (動画用) */ tlog('buildBikes'); progress('歩く人を出しています…'); await loadYield(); try { await loadPeople(); tlog('loadPeople'); } catch (e) { console.warn('people', e); }
@@ -25106,6 +25106,8 @@ function euPatchTex(kind) {
     for (let i = 0; i < 26000 * q * q; i++) { g.fillStyle = `hsl(${76 + r() * 28},${28 + r() * 24}%,${20 + r() * 22}%)`; g.fillRect(r() * N, r() * N, 1.2, 3 * q + r() * 3); } }
   else if (kind === 'soil') { g.fillStyle = '#6f614c'; g.fillRect(0, 0, N, N); speck(14000, ['rgba(92,78,58,0.5)', 'rgba(138,122,96,0.4)', 'rgba(82,72,54,0.5)']); for (let i = 0; i < 900 * q * q; i++) { g.fillStyle = ['rgba(128,92,48,0.8)', 'rgba(104,108,54,0.8)', 'rgba(142,120,72,0.8)', 'rgba(84,100,48,0.85)'][(r() * 4) | 0]; g.beginPath(); g.ellipse(r() * N, r() * N, 3.4 * q, 1.6 * q, r() * 3.14, 0, 7); g.fill(); } }   /* 木の下の土と落ち葉 */
   else if (kind === 'clay') { g.fillStyle = '#b89f7c'; g.fillRect(0, 0, N, N); speck(16000, ['rgba(160,136,102,0.4)', 'rgba(204,184,150,0.4)', 'rgba(150,150,112,0.18)']); g.lineWidth = 2 * q; for (let i = 0; i < 60; i++) { g.strokeStyle = 'rgba(140,118,88,0.16)'; const y = r() * N; g.beginPath(); g.moveTo(0, y); g.lineTo(N, y); g.stroke(); } }   /* トンボの筋 */
+  else if (kind === 'clayd') { g.fillStyle = '#907c61'; g.fillRect(0, 0, N, N); speck(16000, ['rgba(118,98,72,0.4)', 'rgba(170,150,120,0.35)', 'rgba(104,90,70,0.3)']); }   /* 野球の内野: 濃い土 */
+  else if (kind === 'gravel') { g.fillStyle = '#a29a8b'; g.fillRect(0, 0, N, N); speck(26000, ['rgba(128,120,108,0.55)', 'rgba(190,184,172,0.5)', 'rgba(108,102,94,0.45)', 'rgba(160,146,122,0.4)'], 2.6); }
   else if (kind === 'turf') { g.fillStyle = '#4c7a34'; g.fillRect(0, 0, N, N); g.fillStyle = 'rgba(110,150,64,0.28)'; g.fillRect(0, 0, N / 2, N); speck(16000, ['rgba(52,88,36,0.5)', 'rgba(112,146,70,0.35)'], 1.4); }
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
@@ -25123,8 +25125,8 @@ const EU_SOILS = [euR(-131, 29, -66.8, 56), euR(-117, 56, -66.8, 63), euR(-46.5,
 const EU_BOUND = [[-270, -182], [92, -182], [84, -150], [80, -110], [74, -70], [66, -30], [58, 10], [52, 50], [44, 92], [38, 128], [34, 182], [-270, 182]];
 /* 構内か (m = 境からの余裕)。敷地の中の細い道・歩道は app.js の道の絵を描かず、この地面だけにする (euRoadSkip)。草は芝生と土の上だけ (euGrassSkip) */
 const euIn = (x, z, m = 0) => x > -270 + m && x < 92 && z > -182 + m && z < 182 - m && inPoly(x + m, z, EU_BOUND);
-function euRoadSkip(k, pts) { return /^(service|footway|path|cycleway|pedestrian|steps)/.test(k) && pts.every(p => euIn(p[0], p[1], 1.5)); }
-function euGrassSkip(x, z) { if (!euIn(x, z)) return false; for (const P of EU_LAWNS) if (x > P[0][0] + 0.2 && x < P[1][0] - 0.2 && z > P[0][1] + 0.2 && z < P[2][1] - 0.2) return false; for (const P of EU_SOILS) if (x > P[0][0] + 0.3 && x < P[1][0] - 0.3 && z > P[0][1] + 0.3 && z < P[2][1] - 0.3) return (Math.abs(Math.sin(x * 12.9 + z * 78.2)) * 10 % 1) > 0.35;
+function euRoadSkip(k, pts) { return /^(service|footway|path|cycleway|pedestrian|steps)/.test(k) && (pts.every(p => euIn(p[0], p[1], 1.5)) || (typeof mdIn === 'function' && pts.every(p => mdIn(p[0], p[1])))); }
+function euGrassSkip(x, z) { if (typeof mdGrassSkip === 'function' && mdGrassSkip(x, z)) return true; if (!euIn(x, z)) return false; for (const P of EU_LAWNS) if (x > P[0][0] + 0.2 && x < P[1][0] - 0.2 && z > P[0][1] + 0.2 && z < P[2][1] - 0.2) return false; for (const P of EU_SOILS) if (x > P[0][0] + 0.3 && x < P[1][0] - 0.3 && z > P[0][1] + 0.3 && z < P[2][1] - 0.3) return (Math.abs(Math.sin(x * 12.9 + z * 78.2)) * 10 % 1) > 0.35;
   const B = EU.bean || (EU.bean = EU_SHRINK(euLoop(EU_BEAN), 2.8)); return !(x < -150 && z > -4 && inPoly(x, z, B) && Math.hypot(x + 172.5, z - 18) > 5); }
 function euSurfaces() {
   const S = [], a = (k, l, P) => S.push([k, l, P]);
@@ -25138,20 +25140,38 @@ function euSurfaces() {
   a('clay', 2, euR(-257.5, 74, -245, 102));
   return S;
 }
-function buildCampusEU() {
+/* 地面の面を 4m の升目で切って地形に合わせ、種類ごとに1つの Mesh にする (愛媛大学・松山大学で共用)。inside: 一番下の面で、境に近い所 (車道にかかれば描かない) かどうかの判定 */
+function campusGround(grp, list, inside) {
   const H = l => 0.05 + l * 0.018, surf = {}, y0 = (x, z) => groundAt(x, z);
   const clip = (P, x0, z0, x1, z1) => { let out = P; for (const [ax, sg, v] of [[0, 1, x0], [0, -1, x1], [1, 1, z0], [1, -1, z1]]) { const inp = out; out = []; for (let i = 0; i < inp.length; i++) { const a = inp[i], b = inp[(i + 1) % inp.length], ia = (a[ax] - v) * sg >= 0, ib = (b[ax] - v) * sg >= 0; if (ia) out.push(a); if (ia !== ib) { const t = (v - a[ax]) / (b[ax] - a[ax]); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } } if (!out.length) break; } return out; };
-  const TILE = { slate: 3.2, wine: 3.2, beige: 3.2, path: 4, asph: 7, lawn: 5, soil: 5, clay: 8, turf: 10 }, C = 4;
-  for (const [kind, lv, P] of euSurfaces()) { const arr = (surf[kind] || (surf[kind] = [])), xs = P.map(p => p[0]), zs = P.map(p => p[1]), h = H(lv);
+  const TILE = { slate: 3.2, wine: 3.2, beige: 3.2, path: 4, asph: 7, lawn: 5, soil: 5, clay: 8, clayd: 8, turf: 10, gravel: 4 }, C = 4;
+  for (const [kind, lv, P] of list) { const arr = (surf[kind] || (surf[kind] = [])), xs = P.map(p => p[0]), zs = P.map(p => p[1]), h = H(lv);
     for (let x = Math.floor(Math.min(...xs) / C) * C; x < Math.max(...xs); x += C) for (let z = Math.floor(Math.min(...zs) / C) * C; z < Math.max(...zs); z += C) {
-      if (lv === 0 && !euIn(x + C / 2, z + C / 2, 6) && onCarriageway(x + C / 2, z + C / 2, 0.3)) continue;
+      if (lv === 0 && !inside(x + C / 2, z + C / 2, 6) && onCarriageway(x + C / 2, z + C / 2, 0.3)) continue;
       const Q = clip(P, x, z, x + C, z + C).filter((q, i, A) => { const w = A[(i + 1) % A.length]; return Math.hypot(q[0] - w[0], q[1] - w[1]) > 1e-4; }); if (Q.length < 3) continue;
       for (const t of THREE.ShapeUtils.triangulateShape(Q.map(q => new THREE.Vector2(q[0], q[1])), [])) { const [A, B, D] = [Q[t[0]], Q[t[1]], Q[t[2]]], up = (B[0] - A[0]) * (D[1] - A[1]) - (B[1] - A[1]) * (D[0] - A[0]); for (const p of up > 0 ? [A, D, B] : [A, B, D]) arr.push(p[0], y0(p[0], p[1]) + h, p[1]); } } }
-  const grp = new THREE.Group(); grp.name = 'campusEU'; scene.add(grp);
   for (const k in surf) { const p = surf[k], uv = new Float32Array(p.length / 3 * 2); for (let i = 0, j = 0; i < p.length; i += 3) { uv[j++] = p[i] / TILE[k]; uv[j++] = -p[i + 2] / TILE[k]; }
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); geo.computeVertexNormals();
-    const o = { slate: 3, wine: 3, beige: 3, path: 3, lawn: 2, soil: 2, clay: 3, turf: 4 }[k] || 1;
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: euPatchTex(k), roughness: 0.93, envMapIntensity: 0.3, polygonOffset: true, polygonOffsetFactor: -o, polygonOffsetUnits: -2 * o })); m.receiveShadow = true; grp.add(m); }
+    const o = { slate: 3, wine: 3, beige: 3, path: 3, lawn: 2, soil: 2, clay: 3, clayd: 4, turf: 4, gravel: 2 }[k] || 1, T = euGround.tex || (euGround.tex = {});
+    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: T[k] || (T[k] = euPatchTex(k)), roughness: 0.93, envMapIntensity: 0.3, polygonOffset: true, polygonOffsetFactor: -o, polygonOffsetUnits: -2 * o })); m.receiveShadow = true; grp.add(m); }
+}
+const euGround = { tex: null };
+/* 構内の街灯の夜の明かり: 灯具の光る面・にじみ・地面の光だまり (夜だけ描く)。list = [x, z, 向き, 灯具の左右の幅, 灯具の高さ] */
+function campusLampGlow(grp, list) {
+  if (!list.length) return; const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); for (const [t, a] of [[0, 1], [0.12, 0.62], [0.32, 0.24], [0.6, 0.06], [1, 0]]) gr.addColorStop(t, `rgba(255,255,255,${a})`); g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(c), bulbs = [], pts = [], pos = [], uv = [], idx = [], R = 8, N = 4;
+  for (const [x, z, rot, w, h, round] of list) { const y = groundAt(x, z) + 0.06;
+    for (const s of [-1, 1]) { const bx = x + Math.cos(rot) * w * s, bz = z - Math.sin(rot) * w * s; const b = round ? new THREE.CylinderGeometry(0.198, 0.128, 0.4, 8) : new THREE.BoxGeometry(0.32, 0.035, 0.32); b.rotateY(rot); b.translate(bx, y + h, bz); bulbs.push(b); pts.push(bx, y + h, bz); }
+    const b = pos.length / 3; for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const X = x + (i / N - 0.5) * 2 * R, Z = z + (j / N - 0.5) * 2 * R; pos.push(X, groundAt(X, Z) + 0.2, Z); uv.push(i / N, j / N); }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const q = b + j * (N + 1) + i; idx.push(q, q + N + 1, q + 1, q + 1, q + N + 1, q + N + 2); } }
+  const reg = (m, op) => { m.userData.nightOnly = true; m.userData.op = op; m.visible = false; nightGlowMats.push(m); return m; };
+  grp.add(new THREE.Mesh(mergeGeometries(bulbs), reg(new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.65, 1.25), transparent: true }), 1)));
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); pg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); pg.setIndex(idx);
+  const pool = new THREE.Mesh(pg, reg(new THREE.MeshBasicMaterial({ map: tex, color: 0xffd9a6, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -10, polygonOffsetUnits: -20 }), 0.2)); pool.renderOrder = 2; grp.add(pool);
+  const hg = new THREE.BufferGeometry(); hg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); const hm = reg(new THREE.PointsMaterial({ map: tex, color: 0xffd9a6, size: 2.6, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }), 0.5); grp.add(new THREE.Points(hg, hm));
+}
+function buildCampusEU() {
+  const y0 = (x, z) => groundAt(x, z), grp = new THREE.Group(); grp.name = 'campusEU'; scene.add(grp); campusGround(grp, euSurfaces(), euIn);
   /* ---- 色つきの部品を1つの Mesh にまとめる ---- */
   const L = []; let id = 0, HK = null; const col = c => new THREE.Color(c);
   const add = (g, c) => { g = g.index ? g.toNonIndexed() : g; const cc = col(c), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([cc.r, cc.g, cc.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); if (HK) g.userData.hit = HK; L.push(g); };
@@ -25172,7 +25192,7 @@ function buildCampusEU() {
       obj('rail'); const A = at(cx, cz, 0); A.box(12.8, 0.05, 0.03, 0, 1.0, 0, '#d6d4cc'); for (const u of [-6.4, 6.4]) A.box(0.08, 1.06, 0.08, u, 0.53, 0, '#2f4a3a'); obj(null); }
     for (const x of [-255.4, -231, -206.6]) ln(x, -172.4, x, -153.2, 0.1); for (const z of [-172.4, -153.2]) ln(-255.4, z, -206.6, z, 0.1); }
   /* 街灯: 濃い灰色の角柱の上に、平たい四角の灯具が2つ (2015-08) */
-  const lampPos = []; const lamp = (x, z, rot = 0) => { if (euBlocked(x, z)) return; lampPos.push([x, z]); obj('sign'); const A = at(x, z, rot); A.box(0.42, 0.06, 0.42, 0, 0.03, 0, '#8d8a84'); A.box(0.13, 4.4, 0.13, 0, 2.2, 0, '#3b3f45'); A.box(1.05, 0.05, 0.07, 0, 4.36, 0, '#3b3f45'); for (const u of [-0.36, 0.36]) { A.box(0.38, 0.09, 0.38, u, 4.44, 0, '#3b3f45'); A.box(0.3, 0.02, 0.3, u, 4.385, 0, '#e4dfcf'); } };
+  const lampPos = []; const lamp = (x, z, rot = 0) => { if (euBlocked(x, z)) return; lampPos.push([x, z, rot]); obj('sign'); const A = at(x, z, rot); A.box(0.42, 0.06, 0.42, 0, 0.03, 0, '#8d8a84'); A.box(0.13, 4.4, 0.13, 0, 2.2, 0, '#3b3f45'); A.box(1.05, 0.05, 0.07, 0, 4.36, 0, '#3b3f45'); for (const u of [-0.36, 0.36]) { A.box(0.38, 0.09, 0.38, u, 4.44, 0, '#3b3f45'); A.box(0.3, 0.02, 0.3, u, 4.385, 0, '#e4dfcf'); } };
   for (let z = -124; z < 84; z += 24) { lamp(-62.9, z); lamp(-50.2, z + 12); } for (let z = -170; z < 124; z += 26) lamp(33.6, z); for (let z = -170; z < 170; z += 28) lamp(-142.4, z); for (const [x, z] of [[-35, 173], [-200, 13], [-228, 9], [-160, 46], [-250, -100], [-250, -76], [44, 32], [40, 56], [-10, -20.6], [16, -20.6]]) lamp(x, z);
   /* ベンチ: 木の座面 + 石の脚 */
   const bench = (x, z, rot, back) => { if (euBlocked(x, z)) return; obj('shop'); const A = at(x, z, rot); for (const o of [-0.14, 0, 0.14]) A.box(1.7, 0.045, 0.12, 0, 0.43, o, '#7d6248'); for (const u of [-0.6, 0.6]) A.box(0.12, 0.41, 0.38, u, 0.205, 0, '#8f8d88'); if (back) for (const y of [0.62, 0.78]) A.box(1.7, 0.1, 0.035, 0, y, -0.24, '#7d6248'); };
@@ -25209,7 +25229,7 @@ function buildCampusEU() {
   for (let z = 37; z < 56; z += 2.4) { obj('sign'); at(53.2 - (z - 34) * 0.14, z, 0).geo(new THREE.CylinderGeometry(0.06, 0.06, 0.8, 8).translate(0, 0.4, 0), '#9fa3a6'); }
   { const g = mergeGeometries(L), m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, envMapIntensity: 0.4 })); m.castShadow = !MOB; m.receiveShadow = true; grp.add(m); if (typeof hitMerged === 'function') hitMerged(m, L); }
   /* 夜の灯り: 灯具の光る面 (街灯の材質と同じように夜だけ) */
-  EU.lamps = lampPos;
+  EU.lamps = lampPos; campusLampGlow(grp, lampPos.map(p => [p[0], p[1], p[2] || 0, 0.36, 4.37]));
   /* ---- 並木 (種類・高さ・半径は航空写真の樹冠の大きさ) ---- */
   let seed = 777; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, T = (k, x, z, h, r) => { if (euBlocked(x, z, 0.9)) return; if (MOB && rnd() < 0.35) return; const hh = h * (0.88 + rnd() * 0.24); addTree(k, x + (rnd() - 0.5) * 0.8, y0(x, z), z + (rnd() - 0.5) * 0.8, hh, r * (0.85 + rnd() * 0.3), null, 90000 + Math.round(x * 13 + z * 7)); };
   for (let z = -84; z < 24; z += 8) { T('keyaki', -64, z, 8.5, 2.7); T('keyaki', -47.8, z + 4, 11.5, 3.4); }
@@ -25246,6 +25266,99 @@ if (typeof LOTS !== 'undefined') LOTS.push(
   { id: '愛媛大学 西の駐車場 (航空写真: 4列)', s: [], b: [[-257, -128, -252, -86, 'z', 0, 0.55], [-247, -124, -242, -63, 'z', 1, 0.8], [-241.6, -126, -236.6, -63, 'z', 0, 0.85], [-232, -128, -227.2, -86, 'z', 1, 0.8]], f: [['mesh', [[-258, -136], [-258, -60]]]] },
   { id: '愛媛大学 南の駐車場', s: [], b: [[-108, 167.5, -74, 172.5, 'x', 0, 0.75]] }, { id: '愛媛大学 正門の南の駐車場', s: [], b: [[31.5, 119, 37, 146, 'z', 0, 0.8]] }, { id: '愛媛大学 総合研究棟の東', s: [], b: [[-152, 69, -147, 85, 'z', 0, 0.6]] },
   { id: '愛媛大学 テニスコートの柵', s: [], f: [['mesh2', [[-226.8, -92.3], [-146, -92.3], [-146, -51.6], [-195.4, -51.6]]], ['mesh2', [[-195.6, -48.9], [-146, -48.9], [-146, -10.7], [-195.6, -10.7], [-195.6, -48.9]]], ['mesh2', [[-257.4, -174.6], [-204.4, -174.6], [-204.4, -151], [-257.4, -151], [-257.4, -174.6]]]] });
+
+/* ---------------- 松山大学 文京キャンパス (matsudai.js) ----------------
+   前は航空写真の色から計算で決めた、アスファルト・芝・コンクリートのまだらだった。航空写真 (raw/aer.jpg、20m の升目を重ねて測った) と
+   東の通りのストリートビュー (2025-06、正門の前) で確かめた配置に作り直す:
+   - 正門 (東): 赤れんがの塀、名前の石 (文字は描かない)、丸い灯具が2つの街灯、伸び縮みする門扉、ガラス戸の掲示板、太陽電池と小さい風車のついた時計
+   - 門の北: 白っぽい石積みの低い塀の上に生け垣、南: コンクリートの土台に灰青色のパネルの塀
+   - 砂のグラウンド2面 (東は野球の内野の土が濃い)、砂のテニスコート、人工芝のコート、駐車場、並木
+   地面・部品の作り方は campus.js (愛媛大学) と同じ */
+const MD_BOUND = [[-608, -181], [-277, -181], [-279, -60], [-281, 68], [-374, 68], [-381, 36], [-505, 36], [-507, 28], [-572, 27], [-631, 26], [-631, -52], [-622, -72], [-622, -138], [-608, -140]];
+const mdIn = (x, z, m = 0) => { if (x < -632 || x > -276 || z < -182 || z > 69) return false; if (!inPoly(x, z, MD_BOUND)) return false; return !m || (inPoly(x + m, z, MD_BOUND) && inPoly(x - m, z, MD_BOUND) && inPoly(x, z + m, MD_BOUND) && inPoly(x, z - m, MD_BOUND)); };
+const MD_LAWNS = [euR(-484, -56, -453, -41), euR(-487, -137.5, -463, -126), euR(-458, -137.5, -435, -126), euR(-359, -123, -331, -114.5)];
+const MD_SOILS = [euR(-503, -119, -489.5, -44), euR(-488, -61.5, -366, -54.5), euR(-457, -160.5, -432, -152), euR(-419, -161.5, -384, -153), euR(-326, -111, -281, -83), euR(-485.5, 0, -453, 21), euR(-606, -138, -585, -126), euR(-577, -139, -561, -126), euR(-630.5, 14.5, -507, 26.5), euR(-546, -180, -497, -173.5), euR(-281, -180, -278.2, -131)];
+const MD_VERGE = [[-277.9, -181], [-270.5, -181], [-275, -60], [-279, 67], [-281.4, 67], [-280.1, -60], [-278.2, -110]];   /* 塀の外の歩道 (赤みのあるれんが敷き、2025-06) */
+function mdGrassSkip(x, z) { if (x > -282 && x < -270 && inPoly(x, z, MD_VERGE)) return true; if (!mdIn(x, z)) return false; const q = (P, m) => x > P[0][0] + m && x < P[1][0] - m && z > P[0][1] + m && z < P[2][1] - m; for (const P of MD_LAWNS) if (q(P, 0.2)) return false; for (const P of MD_SOILS) if (q(P, 0.3)) return (Math.abs(Math.sin(x * 12.9 + z * 78.2)) * 10 % 1) > 0.3; return true; }
+function mdSurfaces() {
+  const S = [], a = (k, l, P) => S.push([k, l, P]), disc = (x, z, r, sx = 1) => { const c = []; for (let i = 0; i < 36; i++) c.push([x + Math.cos(i / 36 * 6.2832) * r * sx, z + Math.sin(i / 36 * 6.2832) * r]); return c; };
+  a('asph', 0, MD_BOUND); for (const P of MD_LAWNS) a('lawn', 1, P); for (const P of MD_SOILS) a('soil', 1, P);
+  a('clay', 1, [[-618, -76], [-560, -76], [-560, -59], [-506, -59], [-506, -1], [-513, 5], [-588, 6], [-596, 12.5], [-624, 12.5], [-630, 7], [-629, -8], [-621, -40]]);   /* 西のグラウンド */
+  a('clay', 1, [[-366, -79], [-291, -79], [-281, -67], [-281, -40], [-283, 66], [-373, 66], [-379.5, 20], [-366, -6]]); a('clayd', 2, disc(-311, -50, 22.5));   /* 東のグラウンドと内野の土 */
+  a('clay', 1, euR(-428, -8, -384, 30)); a('turf', 2, euR(-421, -6, -390, 15));   /* 体育館の南のコート */
+  a('clay', 1, [[-569, 54], [-522, 54], [-523, 93], [-571, 82]]);   /* 高校の砂の運動場 */
+  a('beige', 1, euR(-485.5, -37, -462.3, -1.5)); a('turf', 2, euR(-480.5, -30, -465, -6.5));   /* 人工芝のコート */
+  a('gravel', 1, euR(-607, -180, -549, -140)); a('beige', 1, euR(-462, -125.5, -436, -113)); a('beige', 1, euR(-452, -56, -438, -38));
+  a('wine', 1, MD_VERGE); a('wine', 1, euR(-289, -125, -278.2, -110)); a('slate', 1, euR(-503, -126, -436, -118.5));
+  for (const [x, z] of [[-470, 11]]) { a('path', 2, disc(x, z, 4.2)); a('path', 2, euR(-471, 0, -469, 21)); a('path', 2, euR(-485.5, 10, -453, 12)); }
+  return S;
+}
+function buildCampusMD() {
+  const y0 = (x, z) => groundAt(x, z), grp = new THREE.Group(); grp.name = 'campusMD'; scene.add(grp); campusGround(grp, mdSurfaces(), mdIn);
+  const L = []; let id = 0, HK = null;
+  const add = (g, c) => { g = g.index ? g.toNonIndexed() : g; const cc = new THREE.Color(c), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) a.set([cc.r, cc.g, cc.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); if (HK) g.userData.hit = HK; L.push(g); };
+  const obj = k => { HK = k ? { id: 'md' + id++, k } : null; };
+  const at = (x, z, rot) => { const m = new THREE.Matrix4().makeRotationY(rot).setPosition(x, y0(x, z) + 0.06, z); return { box: (w, h, d, u, y, o, c, rz = 0) => { const g = new THREE.BoxGeometry(w, h, d); if (rz) g.rotateX(rz); g.translate(u, y, o); g.applyMatrix4(m); add(g, c); }, geo: (g, c) => { g.applyMatrix4(m); add(g, c); } }; };
+  /* 折れ線に沿う細長い箱 (縁石・白線・塀) */
+  const run = (ax, az, bx, bz, w, h, c, lift = 0, seg = 4) => { const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(len / seg)), rot = Math.atan2(bx - ax, bz - az);
+    for (let i = 0; i < n; i++) { const t0 = i / n, t1 = (i + 1) / n, xa = ax + (bx - ax) * t0, za = az + (bz - az) * t0, xb = ax + (bx - ax) * t1, zb = az + (bz - az) * t1, ya = y0(xa, za), yb = y0(xb, zb), d = len / n, g = new THREE.BoxGeometry(w, h, d); g.rotateX(-Math.atan2(yb - ya, d)); g.rotateY(rot); g.translate((xa + xb) / 2, (ya + yb) / 2 + h / 2 + 0.03 + lift, (za + zb) / 2); add(g, Array.isArray(c) ? c[i % c.length] : c); } };
+  obj(null); for (const P of [...MD_LAWNS, ...MD_SOILS.slice(0, 8)]) for (let i = 0; i < 4; i++) run(...P[i], ...P[(i + 1) % 4], 0.15, 0.15, '#a19e97');
+  /* コートの白線とネット */
+  { const W = '#cfccc2', ln = (ax, az, bx, bz, w = 0.07) => run(ax, az, bx, bz, w, 0.012, W, 0.05);
+    for (const cx of [-413.5, -397.5]) { for (const x of [-5.49, -4.11, 4.11, 5.49]) ln(cx + x, -5.4, cx + x, 14.4); for (const z of [-5.4, 14.4]) ln(cx - 5.49, z, cx + 5.49, z, 0.1); for (const z of [-1.2, 10.2]) ln(cx - 4.11, z, cx + 4.11, z); ln(cx, -1.2, cx, 10.2);
+      obj('rail'); const A = at(cx, 4.5, 0); A.box(12.4, 0.05, 0.03, 0, 1.0, 0, '#d6d4cc'); for (let y = 0.15; y < 0.95; y += 0.16) A.box(12.4, 0.012, 0.012, 0, y, 0, '#3a4240'); for (const u of [-6.2, 6.2]) A.box(0.08, 1.06, 0.08, u, 0.53, 0, '#2f4a3a'); obj(null); }
+    for (const x of [-480.1, -465.4]) ln(x, -29.6, x, -6.9, 0.09); for (const z of [-29.6, -18.2, -6.9]) ln(-480.1, z, -465.4, z, 0.09);
+    for (const z of [-29.8, -6.7]) { obj('rail'); const A = at(-472.75, z, 0); for (const u of [-1.5, 1.5]) A.box(0.08, 2, 0.08, u, 1, 0, '#d6d4cc'); A.box(3.08, 0.08, 0.08, 0, 2, 0, '#d6d4cc'); obj(null); }
+    /* 野球の白線とマウンド・ベース (東のグラウンド) */
+    { const hx = -293, hz = -68, k = Math.SQRT1_2 * 27.4; ln(hx, hz, hx - 1.7 * k, hz + 1.7 * k * 0.18 + 1.7 * k, 0.08); ln(hx, hz, hx - 1.9 * k, hz + 4, 0.08); const g = new THREE.CylinderGeometry(1.4, 2.7, 0.22, 24).translate(0, 0.1, 0); at(-306, -56, 0).geo(g, '#a08a6c'); } }
+  /* ---- 正門 (東の通り) 2025-06 ---- */
+  const BR = ['#a4705c', '#ad7862', '#9b6855'];
+  const brick = (ax, az, bx, bz, h) => { run(ax, az, bx, bz, 0.32, h, BR, 0, 1.6); run(ax, az, bx, bz, 0.42, 0.09, '#91604f', h, 4); for (let y = 0.3; y < h; y += 0.3) run(ax, az, bx, bz, 0.335, 0.014, '#b9a698', y, 4); };
+  obj(null); brick(-279.2, -110.2, -280, -86.5, 1.55); brick(-279, -126.6, -278.4, -131, 2.0);
+  /* 石積みの低い塀と、その上の生け垣 (門の北) */
+  run(-278, -131.2, -277.6, -180, 0.4, 0.8, ['#aaa69c', '#b4b0a6', '#a19d94', '#aeaaa1'], 0, 1.1); run(-278, -131.2, -277.6, -180, 0.46, 0.07, '#9d998f', 0.8, 4);
+  const hd = []; hedgeRun(hd, -279, -132, -278.6, -180, (x, z) => y0(x, z) + 0.72, 0.9, 0.8); hedgeRun(hd, -281, -109, -281.6, -87, (x, z) => y0(x, z) + 0.05, 0.9, 1.0);
+  for (const [ax, az, bx, bz] of [[-502.4, -118, -502.4, -45], [-487, -54, -454, -54], [-434, -53.9, -368, -53.9], [-486, -139, -464, -139], [-457, -139, -436, -139]]) hedgeRun(hd, ax, az, bx, bz, (x, z) => y0(x, z) + 0.05, 0.9, 0.75);
+  hedgeMesh(hd.filter(e => !euBlocked(e[0], e[2])));
+  /* 名前の石: 角の取れた大きな自然石 (文字のない黒っぽい板だけ) */
+  { const g = new THREE.IcosahedronGeometry(1, 3), p = g.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), n = 1 + 0.09 * Math.sin(x * 5.1 + z * 3.3) + 0.07 * Math.sin(y * 7.3 + x * 2.1) + 0.04 * Math.sin(z * 13 + y * 9); p.setXYZ(i, Math.sign(x) * Math.pow(Math.abs(x), 0.75) * n * 1.55, Math.max(-0.05, 0.72 + Math.sign(y) * Math.pow(Math.abs(y), 0.7) * n * 0.74), z * n * 0.62); } g.computeVertexNormals();
+    { const q = g.attributes.normal, M = new Map(), key = i => [p.getX(i), p.getY(i), p.getZ(i)].map(v => Math.round(v * 500)).join(); for (let i = 0; i < p.count; i++) { const k = key(i), e = M.get(k) || M.set(k, [0, 0, 0]).get(k); e[0] += q.getX(i); e[1] += q.getY(i); e[2] += q.getZ(i); } for (let i = 0; i < p.count; i++) { const e = M.get(key(i)), l = Math.hypot(...e) || 1; q.setXYZ(i, e[0] / l, e[1] / l, e[2] / l); } }   /* 角ばって見えないように、同じ点の法線をならす */
+    const A = at(-278.6, -113.6, Math.PI / 2); A.geo(g, '#8b8a7c'); A.box(1.15, 0.3, 0.05, 0.25, 0.92, 0.66, '#3a3d3c'); for (const [u, o, r] of [[-1.9, 0.3, 0.26], [1.8, 0.25, 0.2], [2.2, -0.1, 0.15]]) A.geo(new THREE.DodecahedronGeometry(r).translate(u, r * 0.5, o), '#7f7d70'); }
+  /* 丸い灯具が2つの街灯 */
+  const lamps = [], lamp2 = (x, z, rot) => { if (euBlocked(x, z)) return; lamps.push([x, z, rot, 0.48, 4.12, 1]); obj('sign'); const A = at(x, z, rot); A.geo(new THREE.CylinderGeometry(0.16, 0.2, 0.5, 10).translate(0, 0.25, 0), '#5c6063'); A.geo(new THREE.CylinderGeometry(0.055, 0.075, 3.9, 8).translate(0, 2.1, 0), '#6b7073'); A.box(1.0, 0.05, 0.05, 0, 3.85, 0, '#5c6063'); for (const u of [-0.48, 0.48]) { A.geo(new THREE.CylinderGeometry(0.19, 0.12, 0.42, 8).translate(u, 4.12, 0), '#d8d3c2'); A.geo(new THREE.ConeGeometry(0.25, 0.2, 8).translate(u, 4.42, 0), '#4d5154'); A.geo(new THREE.CylinderGeometry(0.13, 0.08, 0.08, 8).translate(u, 3.88, 0), '#4d5154'); } };
+  lamp2(-278.4, -111.1, Math.PI / 2); for (const [x, z] of [[-300, -112], [-326, -112.4], [-352, -125], [-380, -125], [-405, -117], [-434, -124.5], [-462, -112], [-488, -124.5], [-505, -96], [-505, -70], [-450, -53], [-420, -52.6], [-452, -20], [-452, 6]]) lamp2(x, z, 0);
+  campusLampGlow(grp, lamps);
+  /* 伸び縮みする門扉 (半分開いている) と車止め */
+  for (let z = -119.4; z < -110.6; z += 1.1) { obj('rail'); const A = at(-280.4, z, Math.PI / 2); for (const y of [0.18, 1.12]) A.box(1.1, 0.045, 0.04, 0, y, 0, '#b4b6b4'); for (let u = -0.5; u <= 0.5; u += 0.125) A.box(0.022, 0.94, 0.022, u, 0.65, 0, '#c2c4c1'); for (const u of [-0.55]) A.box(0.06, 1.2, 0.06, u, 0.6, 0, '#a7a9a7'); }
+  /* ガラス戸の掲示板 (れんが塀の前。貼り紙は色だけ) */
+  { obj('shop'); const A = at(-277.9, -128.2, Math.PI / 2 + 0.08); A.box(2.7, 1.45, 0.14, 0, 1.25, 0, '#3b3e40'); for (const u of [-0.87, 0, 0.87]) { A.box(0.8, 1.25, 0.02, u, 1.27, 0.075, '#8fa3a8'); A.box(0.5, 0.7, 0.012, u, 1.34, 0.092, ['#c98f94', '#d2cfc4', '#7f9db8'][Math.round(u / 0.87) + 1]); A.box(0.42, 0.18, 0.012, u, 0.84, 0.092, '#d2cfc4'); } for (const u of [-1.25, 1.25]) A.box(0.08, 0.6, 0.08, u, 0.28, 0, '#3b3e40'); }
+  /* 太陽電池と小さい風車のついた時計 */
+  { obj('sign'); const A = at(-280.6, -129.6, Math.PI / 2); A.geo(new THREE.CylinderGeometry(0.07, 0.09, 5.0, 8).translate(0, 2.5, 0), '#4d4a45'); A.box(1.5, 0.05, 0.95, 0.75, 3.75, 0.05, '#27324a', 0.75); A.box(1.58, 0.03, 1.03, 0.75, 3.72, 0.02, '#9da1a3', 0.75); const f = new THREE.CylinderGeometry(0.46, 0.46, 0.16, 20).rotateX(Math.PI / 2).translate(-0.62, 3.25, 0.1); A.geo(f, '#7a5b3c'); A.geo(new THREE.CylinderGeometry(0.39, 0.39, 0.02, 20).rotateX(Math.PI / 2).translate(-0.62, 3.25, 0.19), '#d6d2c6'); A.box(0.03, 0.27, 0.012, -0.62, 3.37, 0.205, '#26282a'); A.box(0.2, 0.03, 0.012, -0.54, 3.25, 0.205, '#26282a'); A.box(0.6, 0.06, 0.06, -0.3, 3.25, 0, '#4d4a45'); for (let k = 0; k < 3; k++) { const g = new THREE.BoxGeometry(0.62, 0.05, 0.02); g.translate(0.31, 0, 0); g.rotateZ(k * 2.094 + 0.4); g.translate(0, 5.05, 0.12); A.geo(g, '#c4c7c8'); } }
+  /* ---- 東のグラウンドの塀: コンクリートの土台に、灰青色のパネル (2025-06) ---- */
+  { const P = [[-280.2, -84], [-280.6, -20], [-281.6, 67]]; for (let i = 0; i + 1 < P.length; i++) { const [ax, az] = P[i], [bx, bz] = P[i + 1]; run(ax, az, bx, bz, 0.22, 0.28, '#8f8d86', 0, 3); run(ax, az, bx, bz, 0.05, 1.72, ['#a6b0b8', '#a9b3bb', '#a2acb5'], 0.28, 1.5); run(ax, az, bx, bz, 0.08, 0.05, '#8b959c', 1.98, 3); run(ax, az, bx, bz, 0.075, 0.035, '#8f99a1', 1.1, 3); const len = Math.hypot(bx - ax, bz - az); for (let u = 0; u < len; u += 3) { const t = u / len; at(ax + (bx - ax) * t, az + (bz - az) * t, 0).box(0.09, 2.0, 0.09, 0, 1.0, 0, '#8d979e'); } } }
+  /* ベンチ */
+  const bench = (x, z, rot) => { if (euBlocked(x, z)) return; obj('shop'); const A = at(x, z, rot); for (const o of [-0.14, 0, 0.14]) A.box(1.7, 0.045, 0.12, 0, 0.43, o, '#7d6248'); for (const u of [-0.6, 0.6]) A.box(0.12, 0.41, 0.38, u, 0.205, 0, '#8f8d88'); };
+  for (const [x, z, r] of [[-448, -114, 0], [-456, -114, 0], [-440, -114, 0], [-480, -124.4, 0], [-470, -124.4, 0], [-345, -125, 0], [-315, -112.2, 0], [-300, -113, 0], [-466, 8, 0.6], [-474, 14, 0.6], [-450, -42, 1.57], [-450, -50, 1.57], [-375, -10, 1.57], [-380.4, 10, 1.57], [-380.4, 30, 1.57]]) bench(x, z, r);
+  /* グラウンドの脇のベンチ小屋 (野球) と、記録の板 (文字なし) */
+  obj(null); for (const [x, z, r] of [[-322, -76.5, 0], [-284, -52, -Math.PI / 2]]) { const A = at(x, z, r); A.box(9, 0.1, 2.4, 0, 2.4, 0, '#5d7f70'); A.box(9, 2.3, 0.1, 0, 1.15, -1.15, '#7d9a8d'); for (const u of [-4.4, 0, 4.4]) A.box(0.09, 2.4, 0.09, u, 1.2, 1.1, '#8a8f91'); A.box(8, 0.06, 0.4, 0, 0.45, -0.6, '#7d6248'); }
+  { const g = mergeGeometries(L), m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, envMapIntensity: 0.35 })); m.castShadow = !MOB; m.receiveShadow = true; grp.add(m); if (typeof hitMerged === 'function') hitMerged(m, L); }
+  /* ---- 木 (場所と大きさは航空写真の樹冠) ---- */
+  let seed = 4111; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, T = (k, x, z, h, r) => { if (euBlocked(x, z, 0.9)) return; if (MOB && rnd() < 0.35) return; addTree(k, x + (rnd() - 0.5) * 0.8, y0(x, z), z + (rnd() - 0.5) * 0.8, h * (0.88 + rnd() * 0.24), r * (0.85 + rnd() * 0.3), null, 97000 + Math.round(-x * 13 + z * 7)); };
+  for (const [x, z, h, r] of [[-322, -108, 10, 3.6], [-314, -104, 11, 4.2], [-305, -108, 11, 4.2], [-296, -104, 12, 4.6], [-287, -108, 11.5, 4.4], [-319, -95, 11, 4.4], [-309, -94, 12, 4.8], [-299, -95, 12, 4.6], [-289, -96, 12, 4.8], [-284, -102, 11, 4.2], [-317, -87, 8, 3], [-303, -87, 8.5, 3.2], [-291, -87, 9, 3.4], [-352, -119, 10.5, 4.2], [-337, -119, 9, 3.4], [-403, -119, 9.5, 3.6], [-416, -110, 9, 3.6], [-446, -107, 8.5, 3.4], [-459, -107, 8, 3.2], [-413, -158, 8, 3], [-396, -157, 7.5, 3], [-452, -156, 7, 2.6], [-441, -156, 7, 2.6]]) T('keyaki', x, z, h, r);
+  for (const x of [-484, -478, -472, -466, -456, -450, -444, -438]) T('ginkgo', x, -131.5, 11, 2.6);   /* 黄葉した2つのまとまり = イチョウ */
+  for (const x of [-298, -293]) T('ginkgo', x, -128.3, 9, 2.2);
+  for (let z = -115; z < -46; z += 6.5) { T('broad', -499.6, z, 9, 3.4); T('broad', -493, z + 3, 9, 3.4); }
+  for (let x = -485; x < -368; x += 6) T('broad', x, -58, 7.5, 2.9);
+  for (let x = -627; x < -508; x += 8) T('broad', x, 20 + (x * 7 % 4), 11.5, 4.6);   /* 南の土手のクスノキ */
+  for (const [x, z] of [[-562.5, 41], [-554, 43], [-533.5, 42], [-519, 41]]) T('pine', x, z, 13, 3); for (let x = -565; x < -524; x += 5) T('broad', x, 95 + (x + 565) * 0.22, 4.5, 1.6);
+  for (const [x, z] of [[-603, -132], [-596, -134], [-590, -131], [-573, -132], [-566, -133], [-482, 4], [-476, 17], [-463, 5], [-458, 15], [-482, 16], [-464, 18], [-476, 5], [-456, 4], [-452, -44], [-447, -30]]) T('broad', x, z, 8, 3.1);
+  for (let x = -544; x < -498; x += 6) T('broad', x, -177, 7.5, 2.8); for (let z = -177; z < -133; z += 6.5) T('broad', -280.6, z, 8.5, 3.0);
+  /* 東の通りの歩道の街路樹 (2025-06: 丸く刈った低い木、ねもとに枡) は歩道の木 (app.js) に任せる */
+}
+if (typeof LOTS !== 'undefined') LOTS.push(
+  { id: '松山大学 正門の北の駐車場 (航空写真: 3列)', s: [], b: [[-302.6, -168, -297.6, -141, 'z', 0, 0.6], [-294.8, -176, -289.9, -142, 'z', 1, 0.75], [-289.7, -176, -284.8, -142, 'z', 0, 0.7]] },
+  { id: '松山大学 体育館の南の駐車場', s: [], b: [[-446, 15.2, -428.6, 20.2, 'x', 0, 0.6]] },
+  { id: '松山大学 グラウンドとコートの網', s: [], f: [['net', [[-630, 7], [-624, 12.8], [-596, 12.8], [-588, 6.4], [-513, 5.4], [-505.4, -1], [-505.4, -58.6]]], ['net', [[-630, 7], [-629.2, -8], [-621.4, -40], [-618.4, -75.6]]], ['net', [[-279.9, -64], [-291, -79.6], [-338, -79.6]]], ['mesh2', [[-428.4, -8], [-428.4, 30], [-383.6, 30], [-383.6, -8]]], ['mesh2', [[-486, -37.5], [-462, -37.5], [-462, -1.2], [-486, -1.2], [-486, -37.5]]], ['mesh2', [[-374, 66.6], [-282, 67]]]] });
 
 // ---------------- 松山市役所 本館・別館の前 (二番町四丁目 7-2) ----------------
 //  見た目: ストリートビュー 2025-02 (西の市役所前の通り・南西の角から)、航空写真 (Google 2024 頃) で確かめた形:
