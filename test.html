@@ -1296,7 +1296,7 @@ function fzWeather(g, f, A, ox, oy, px, L, H, Y0, T, floorY) {
   if (!fzWG || fzWG.g !== g) { const gr = g.createLinearGradient(0, 0, 0, 1); gr.addColorStop(0, 'rgba(58,54,48,1)'); gr.addColorStop(0.35, 'rgba(58,54,48,0.6)'); gr.addColorStop(1, 'rgba(58,54,48,0)'); fzWG = { g, gr }; }
   g.save();
   /* くすみ (白い壁を真っ白にしない) */
-  g.globalCompositeOperation = 'multiply'; g.fillStyle = `rgba(206,199,186,${(0.6 * A.white * (0.5 + 0.6 * A.age)).toFixed(3)})`; g.fillRect(ox, oy, W, Hh * px);
+  g.globalCompositeOperation = 'multiply'; g.fillStyle = `rgba(206,199,186,${(0.36 * A.white * (0.5 + 0.6 * A.age)).toFixed(3)})`; g.fillRect(ox, oy, W, Hh * px);
   g.globalCompositeOperation = 'source-over';
   /* 階ごとの明るさの違い (塗り直した時期・日焼けの差) とスラブの線 */
   for (let k = 0; k < 80; k++) { const y0 = Math.max(Y0, floorY(k)), y1 = Math.min(H, floorY(k + 1)); if (y0 >= H) break; if (y1 <= y0) continue;
@@ -18678,7 +18678,11 @@ function fzWinBuild(head) {
     for (const w of f.wins) { if (part && shut(w)) continue;
       if (!(onWall(w.c0 + 0.05, w.y0 + 0.05) && onWall(w.c1 - 0.05, w.y1 - 0.05) && onWall(w.c0 + 0.05, w.y1 - 0.05) && onWall(w.c1 - 0.05, w.y0 + 0.05))) continue;
       { const a0 = Math.min(refU(w.c0), refU(w.c1)), a1 = Math.max(refU(w.c0), refU(w.c1)), b0 = w.y0 + f.by, b1 = w.y1 + f.by; if (acc.some(r => Math.min(a1, r[1]) - Math.max(a0, r[0]) > 0.1 && Math.min(b1, r[3]) - Math.max(b0, r[2]) > 0.1)) continue; acc.push([a0, a1, b0, b1]); }   /* 先に置いた窓と重なる */
-      if (w.gq && w.y0 < 1.2 && w.y1 > 1.9 && w.y1 < 6 && w.c1 - w.c0 > 1.3 && f.nearC) shops.push({ t: 'shop', u0: w.c0, u1: w.c1, y0: w.y0, y1: w.y1, fc: w.fc, o: doff, sign: fzSignOver(f, sp, w) });   /* 店先の立体 (fzReliefMesh の shop) */
+      if (w.gq && w.y0 < 1.2 && w.y1 > 1.9 && w.y1 < 6 && w.c1 - w.c0 > 1.3 && f.nearC ) { /* 途中で壁が前に出ている所には枠を付けない: ガラスの見えている、いちばん長い続きだけに付ける */
+        const nS = Math.max(6, Math.ceil((w.c1 - w.c0) / 0.4)), sw = (w.c1 - w.c0) / nS, yS = Math.min(w.y1 - 0.3, 1.5); let b0 = 0, b1 = 0, s0 = -1;
+        for (let i = 0; i <= nS; i++) { let ok = false; if (i < nS) { const u = w.c0 + sw * (i + 0.5); ok = onWall(u, yS); if (ok) { rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * 3, f.by + yS, f.o[1] + rz * u + nz * 3), new THREE.Vector3(-nx, 0, -nz)); const h = rc.intersectObjects(rcCols(), false)[0]; ok = !h || 3 - h.distance < doff + 0.04; } }
+          if (ok) { if (s0 < 0) s0 = i; } else { if (s0 >= 0 && i - s0 > b1 - b0) { b0 = s0; b1 = i; } s0 = -1; } }
+        if ((b1 - b0) * sw > 1.3) shops.push({ t: 'shop', u0: w.c0 + sw * b0, u1: w.c0 + sw * b1, y0: w.y0, y1: w.y1, fc: w.fc, o: doff, sign: fzSignOver(f, sp, w) }); }   /* 店先の立体 (fzReliefMesh の shop) */
       const fc = lin(fzCol(w.fc)), gc = lin(w.gc), fw = Math.max(0.03, Math.min(0.12, w.fw));
       /* 大きなガラス (glass): 絵と同じ区切り (横 約4m・縦 1階ずつ) で1枚ずつ。明かりは区切りごと */
       const nxs = w.gq ? Math.max(w.mull + 1, Math.round((w.c1 - w.c0) / 4)) : 1, nys = w.gq ? Math.max(w.hmull + 1, Math.round((w.y1 - w.y0) / fh)) : 1;
@@ -26454,7 +26458,8 @@ function buildClutter() {
             }
           } else {
             /* 中・高層: 横の壁に各階の室外機の縦の並び、地面の室外機 */
-            if (sideWall && !bal && r < 0.3) { const [x, z] = at((r2 - 0.5) * 2); for (let y = 3.3; y < H - 1.5; y += 3.1) if (hs(x, z + y, 22) < 0.75 && wallOK(x, z, gy + y + 0.4, nx, nz) && free(x, gy + y + 0.3, z, nx, nz, 0.6)) add('acW', x, gy + y, z, ry); }
+            const onStreet = () => { for (let d = 2; d <= 16; d += 2) if (onCarriageway(wx + nx * d, wz + nz * d, 0)) return true; return false; };   /* 車道に面した壁には掛けない (表通りの正面の真ん中に縦に並んでいた。ストリートビュー 2025) */
+            if (sideWall && !bal && r < 0.3 && !onStreet()) { const [x, z] = at((r2 - 0.5) * 2); for (let y = 3.3; y < H - 1.5; y += 3.1) if (hs(x, z + y, 22) < 0.75 && wallOK(x, z, gy + y + 0.4, nx, nz) && free(x, gy + y + 0.3, z, nx, nz, 0.6)) add('acW', x, gy + y, z, ry); }
             if (gap && r3 < (sideWall ? 0.25 : 0.04)) { const [x, z] = at(0); if (wallOK(x, z, gy + 0.4, nx, nz) && take(x, z, 'g', 1)) add('acG', x, groundAt(x, z), z, ry); }
           }
           /* 低いビルの屋上の室外機の群れ */
