@@ -1378,12 +1378,12 @@ function fzFace(g, gl, f, sp) {
       }
       if (op === "grid") rows = rows.filter(([y0, y1]) => y1 <= Math.min(H, T) - (sp.parapet ?? 1.6) && y0 >= Y0 + 0.05); cells = cells.filter(([c0, c1]) => c0 >= -0.01 && c1 <= L + 0.01);   // 壁の端や上端で途中で切れる窓は描かない
       const gc = a.glass || '#2c3a46', fc = fzCol(a.frame || '#9aa0a4'), fw = a.fw ?? 0.08, litp = a.lit ?? sp.lit ?? 0.45, lc0 = a.litc;
-      const w3 = f.w3 && !a.wx && !a.wz, G_ = g, GL_ = gl; if (w3 && !f.wins) f.wins = [];   /* 窓を立体にする面: 窓の記録だけ残して絵は描かない */
+      const w3 = f.w3, G_ = g, GL_ = gl; if (w3 && !f.wins) f.wins = [];   /* 窓を立体にする面: 窓の記録だけ残して絵は描かない */
       /* 夜の窓の色: 窓の位置から決める (rnd() の並びを変えると昼の外壁が変わるので使わない)。事務所 = 白、マンション (warm) = 暖色、ときどき別の色 */
       const lcOf = r => { if (lc0) return lc0; const q = Math.abs(Math.sin(r[0] * 12.9898 + r[1] * 78.233 + f.seed) * 43758.5453) % 1; if (sp.warm && !a.lit && (q * 7.13) % 1 > 0.7) return '#000000';   /* マンションは点々と (3割は消灯) */ return sp.warm ? (q < 0.12 ? '#dfe8ff' : q < 0.55 ? '#ffa858' : '#ffc888') : (q < 0.72 ? '#eef4ff' : q < 0.9 ? '#fff2dc' : '#ffd49a'); };
       for (const rw of rows) for (const ce of cells) { let [y0, y1] = rw, [c0, c1] = ce;
         if (f.H < 14) (f.wr || (f.wr = [])).push(c0, c1, y0, y1);   /* 低い建物の窓の位置 (面の座標)。住宅の雨戸・扉・ベランダを窓に合わせる (houses.js) */
-        let W3 = null; if (w3) { W3 = { c0, c1, y0, y1, fc: a.frame || '#9aa0a4', gc, fw, mull: a.mull || 0, hmull: a.hmull || 0, tr: a.tr || 0, cfr: 0, gq: op === 'glass', rec: a.rec ?? (op === 'glass' ? 0.05 : fw <= 0.05 ? 0.05 : 0.15), lits: [] }; f.wins.push(W3); g = FZ_NUL; gl = FZ_NUL; } else if (snap) { c0 = SU(c0); c1 = Math.max(SU(c1), c0 + 1 / px); y0 = SY(y0); y1 = Math.max(SY(y1), y0 + 1 / px); }
+        let W3 = null; if (w3) { W3 = { c0, c1, y0, y1, fc: a.frame || '#9aa0a4', gc, fw, mull: a.mull || 0, hmull: a.hmull || 0, tr: a.tr || 0, cfr: 0, gq: op === 'glass' && !((a.wx || a.wz) && y0 > 1.2), rec: a.rec ?? (op === 'glass' ? 0.05 : fw <= 0.05 ? 0.05 : 0.15), lits: [] }; f.wins.push(W3); g = FZ_NUL; gl = FZ_NUL; } else if (snap) { c0 = SU(c0); c1 = Math.max(SU(c1), c0 + 1 / px); y0 = SY(y0); y1 = Math.max(SY(y1), y0 + 1 / px); }
         { const fp = snap ? Math.max(1, Math.round(fw * px)) / px : fw; g.globalAlpha = snap ? Math.min(1, Math.max(0.55, fw * px)) : 1; fill(fc, c0 - fp, c1 + fp, y0 - fp, y1 + fp); g.globalAlpha = 1; }   /* 枠が1画素より細い時は、その分だけ壁の色をまぜる */
         const r = R(c0, c1, y0, y1), k = 0.85 + rnd() * 0.3; if (lo) { g.fillStyle = fzCol(gc, 1.15 * k); g.fillRect(r[0], r[1], r[2], r[3] * 0.5); g.fillStyle = fzCol(gc, 0.85 * k); g.fillRect(r[0], r[1] + r[3] * 0.5, r[2], r[3] * 0.5); }   /* 遠くの面: 窓は数画素なのでグラデーションの代わりに上下2色 */
         else { const gr = g.createLinearGradient(0, r[1], 0, r[1] + r[3]); gr.addColorStop(0, fzCol(gc, 1.7 * k)); gr.addColorStop(0.55, fzCol(gc, 1.0 * k)); gr.addColorStop(1, fzCol(gc, 0.75 * k)); g.fillStyle = gr; g.fillRect(r[0], r[1], r[2], r[3]); }
@@ -18171,6 +18171,12 @@ function fzNumFn(f, sp) { const fh = sp.fh || 3.5, gh = sp.ground ?? fh, T = f.T
   const num = (v, span) => { if (typeof v === 'number') return v >= 0 ? v : span + v; const s = String(v); let m = s.match(/^f(\d+)([+-][\d.]+)?$/); if (m) return floorY(+m[1]) + (m[2] ? +m[2] : 0); if (s.endsWith('%')) return span * parseFloat(s) / 100; if (s === 'top') return T; m = s.match(/^top([+-][\d.]+)$/); if (m) return T + +m[1]; return +s; };
   return { U: v => num(v, L), Y: v => num(v, T), floorY, fh, gh }; }
 function fzCmds(f, sp) { if (f.pl) return []; const faces = sp.faces || {}; let c = faces[f.k ?? f.d]; if (c === undefined) c = faces[f.d]; if (c === undefined) c = faces.default || []; return Array.isArray(c) ? c : []; }
+/* wx / wz (世界座標の範囲) の付いたコマンドを、この面の u0・u1 (m) に直したもの (fzFace と同じ計算)。面にかからない物は除く */
+function fzCmdsW(f, sp) { const [rx, rz] = f.r || [1, 0], [ox, oz] = f.o || [0, 0], out = [];
+  for (const c of fzCmds(f, sp)) { const a = c[1] || {}; if (!a.wx && !a.wz) { out.push(c); continue; }
+    let ua, ub; if (a.wx && Math.abs(rx) > 0.3) { ua = (a.wx[0] - ox) / rx; ub = (a.wx[1] - ox) / rx; } else if (a.wz && Math.abs(rz) > 0.3) { ua = (a.wz[0] - oz) / rz; ub = (a.wz[1] - oz) / rz; } else continue;
+    const lo = Math.max(0, Math.min(ua, ub)), hi = Math.min(f.L, Math.max(ua, ub)); if (hi - lo < 0.5) continue; const b = Object.assign({}, a, { u0: lo, u1: hi }); delete b.wx; delete b.wz; out.push([c[0], b]); }
+  return out; }
 const FZ_DIRJ = { 東: 'E', 西: 'W', 南: 'S', 北: 'N' }, FZ_OPP = { N: 'S', S: 'N', E: 'W', W: 'E' };
 /* コースの近さ: 10m 升目に道の点を入れておき、面の点から course m 以内に点があるか */
 function fzCourseGrid() { const g = new Set(), C = 10; for (const r of [G.route, ...(G.courses || []).map(c => c.route)]) if (r) for (let i = 0; i + 3 < r.length; i += 2) { const L = Math.hypot(r[i + 2] - r[i], r[i + 3] - r[i + 1]), n = Math.max(1, Math.ceil(L / 5)); for (let k = 0; k <= n; k++) g.add(Math.floor((r[i] + (r[i + 2] - r[i]) * k / n) / C) + ',' + Math.floor((r[i + 1] + (r[i + 3] - r[i + 1]) * k / n) / C)); }
@@ -18202,11 +18208,13 @@ function fzReliefIndex(head) {
         for (let i = 0; i < n; i++) if (!skip.has(i)) { const c0 = u0 + p * (i + 0.5) - ww / 2, c1 = c0 + ww; if (c0 >= -0.01 && c1 <= L + 0.01) cells.push([c0, c1]); }
         if (rows.length && cells.length) add(f, { t: 'win', rows, cells, fc: a.frame || '#9aa0a2', sc: sp.sillc || '#e8e7e2', mull: a.mull ?? 1 }); }
       /* 1階の開口 (店のガラス・シャッターの rect) */
+      for (const c of fzCmdsW(f, sp)) if (c[0] === 'awn') { add(f, { t: 'awn', u0: c[1].u0, u1: c[1].u1, y: N.Y(c[1].y0), c: c[1].c, d: c[1].d }); cnt.awn++; }   /* 写真で確かめた日よけ */
       const opens = []; for (const c of cmds) { const a = c[1] || {}; if ((c[0] !== 'glass' && c[0] !== 'rect') || a.wx || a.wz) continue; const y0 = N.Y(a.y0 ?? 0), y1 = N.Y(a.y1 ?? 0), u0 = N.U(a.u0 ?? 0), u1 = N.U(a.u1 ?? L); if (y0 < 0.5 && y1 > 1.8 && y1 < 5 && u1 - u0 > 1.5) opens.push({ u0, u1, y1, c: a.c }); }
       if (opens.length && /シャッター/.test(nm)) for (const o of opens) { add(f, { t: 'shut', u0: o.u0, u1: o.u1, y: o.y1, c: o.c }); cnt.shut++; }
       if (opens.length && /日よけ|テント|オーニング/.test(nm)) { const o = opens.reduce((a, b) => (b.u1 - b.u0 > a.u1 - a.u0 ? b : a)); add(f, { t: 'awn', u0: o.u0, u1: o.u1, y: o.y1 + 0.15, c: colOf(nm.slice(nm.search(/日よけ|テント|オーニング/) - 6), '#a8322a') }); cnt.awn++; }
       if (opens.length && /ひさし|庇/.test(nm)) { const o = opens.reduce((a, b) => (b.u1 - b.u0 > a.u1 - a.u0 ? b : a)); add(f, { t: 'ledge', u0: Math.max(0, o.u0 - 0.3), u1: Math.min(L, o.u1 + 0.3), y0: o.y1 + 0.1, y1: o.y1 + 0.22, D: 0.7, c: /瓦/.test(nm) ? '#4b4f55' : /金属/.test(nm) ? '#9aa0a4' : '#e8e8e4', roof: /瓦/.test(nm) }); cnt.eave++; }
       if (/屋上に手すり|屋上の手すり/.test(nm) && T > 4) { add(f, { t: 'roofrail', L, T }); cnt.roof++; }
+      if (f.nearC && T > 5 && L > 4 && !cmds.some(c => c[0] === 'grid' || c[0] === 'glass' || c[0] === 'louver' || c[0] === 'vlouver' || c[0] === 'text' || c[0] === 'stair')) { add(f, { t: 'blank', L, T: Math.min(T, f.H || T), fh: N.fh, gh: N.gh, c: sp.base }); cnt.blank = (cnt.blank || 0) + 1; }
       if (T > 4 && L > 4 && (f.v === 2 || f.nearC)) { const e = (f.seed >> 3) & 1; add(f, { t: 'pipe', fine: 1, u: e ? L - 0.22 : 0.22, y1: T - 0.25, c: sp.base }); cnt.pipe++; if (L > 22) add(f, { t: 'pipe', fine: 1, u: e ? 0.22 : L - 0.22, y1: T - 0.25, c: sp.base }); }
     }
     /* 共用廊下・外階段は面を選ぶ (名前の向き > ベランダの反対 > 正面以外) */
@@ -18255,6 +18263,11 @@ function fzParts(f, e) {
   else if (e.t === 'ledge') P = fzSpans(f, e.u0, e.u1, [e.y0 - 0.2, Math.max(e.y1, e.y0 + 0.12) + 0.2]).map(([a, b]) => Object.assign({}, e, { u0: a, u1: b }));
   else if (e.t === 'shut' || e.t === 'awn') { const S = fzSpans(f, e.u0, e.u1, [e.y - 0.3, e.y + 0.3]); P = S.length === 1 && S[0][1] - S[0][0] > e.u1 - e.u0 - 0.7 ? [e] : []; }   /* 店の開口の上: 幅いっぱいに壁がなければ作らない */
   else if (e.t === 'pipe') { let y1 = 0; for (let y = e.y1 - 0.3; y > 1.5; y -= 1.5) if (fzWallOK(f, e.u, y)) { y1 = y + 0.25; break; } P = y1 > 3 && fzWallOK(f, e.u, 1.0) ? [Object.assign({}, e, { y1 })] : []; }
+  else if (e.t === 'blank') { /* となりの建物にくっついた面には付けない。壁までのずれは光線で測る */
+    const rx = f.r[0], rz = f.r[1], nx = -rz, nz = rx, rc = fzWinRc || (fzWinRc = new THREE.Raycaster()), ds = []; let shut = 0, tot = 0; rc.firstHitOnly = true;
+    for (const [ku, y] of [[0.2, 2], [0.5, e.T * 0.5], [0.8, e.T * 0.7]]) { const u = e.L * ku, x = f.o[0] + rx * u, z = f.o[1] + rz * u; if (!fzWallOK(f, u, y)) continue; tot++;
+      rc.far = 6; rc.set(new THREE.Vector3(x + nx * 3, f.by + y, z + nz * 3), new THREE.Vector3(-nx, 0, -nz)); const h = rc.intersectObjects(colliders, false)[0], d = h ? 3 - h.distance : 9; if (Math.abs(d) < 0.8) ds.push(d); else shut++; }
+    ds.sort((a, b) => a - b); P = tot === 3 && !shut ? [Object.assign({}, e, { o: ds[1] })] : []; }
   else if (e.t === 'corr') P = fzSpans(f, 0, e.L, [e.y + 0.4]).length === 1 ? [e] : [];
   else if (e.t === 'win') { const rows = e.rows.filter(([y0, y1]) => e.cells.some(([c0, c1]) => fzWallOK(f, (c0 + c1) / 2, (y0 + y1) / 2))), cells = e.cells.filter(([c0, c1]) => e.rows.some(([y0, y1]) => fzWallOK(f, (c0 + c1) / 2, (y0 + y1) / 2)));
     const ok = new Set(); for (const r of rows) for (const c of cells) if (fzWallOK(f, c[0] + 0.05, r[0] + 0.05) && fzWallOK(f, c[1] - 0.05, r[1] - 0.05)) ok.add(r[0] + ',' + c[0]);
@@ -18303,7 +18316,29 @@ function* fzReliefMesh(cell, fine) {   /* 面 30 枚ごとに yield (1フレー�
           for (let m = 1; m <= e.mull; m++) { const u = c0 + (c1 - c0) * m / (e.mull + 1); box(u - 0.03, u + 0.03, y0, y1, o - 0.12, o - 0.02, e.fc); } } }   /* 方立はガラスの面 (壁より少し奥) に */
       else if (e.t === 'ledge') { box(e.u0, e.u1, e.y0, Math.max(e.y1, e.y0 + 0.12), 0, e.D, e.c || '#cccccc', 0.97); if (e.roof) slope(e.u0, e.u1, e.y1 + 0.35, e.y1 + 0.02, e.D + 0.1, e.c); }
       else if (e.t === 'shut') { box(e.u0, e.u1, e.y, e.y + 0.4, 0, 0.32, '#b9bcbe'); box(e.u0 - 0.06, e.u0, 0, e.y, 0, 0.08, '#9ea2a5'); box(e.u1, e.u1 + 0.06, 0, e.y, 0, 0.08, '#9ea2a5'); }   /* 巻き取りの箱とガイドレール */
-      else if (e.t === 'awn') { slope(e.u0, e.u1, e.y + 0.55, e.y - 0.05, 1.1, e.c); box(e.u0, e.u0 + 0.03, e.y - 0.05, e.y + 0.55, 0, 1.1, '#77797b'); box(e.u1 - 0.03, e.u1, e.y - 0.05, e.y + 0.55, 0, 1.1, '#77797b'); }
+      else if (e.t === 'shop') { /* 店先: サッシの枠・方立・上の横桟・引き戸 (太い框と縦の取っ手・上の箱)・足元の幅木。看板の帯があれば縁と上から照らす灯 */
+        const o = e.o, w = e.u1 - e.u0, h = e.y1 - e.y0, fc = '#' + col.set(e.fc).lerp(new THREE.Color('#8b8f92'), 0.25).getHexString(), g0 = o + 0.013;
+        const bx = (a, b, y0, y1, d, k = 1) => box(a, b, y0, y1, g0, o + d, fc, k);
+        bx(e.u0 - 0.05, e.u0 + 0.03, e.y0, e.y1, 0.1); bx(e.u1 - 0.03, e.u1 + 0.05, e.y0, e.y1, 0.1); bx(e.u0 - 0.05, e.u1 + 0.05, e.y1 - 0.03, e.y1 + 0.07, 0.12); bx(e.u0, e.u1, e.y0, e.y0 + 0.13, 0.07, 0.85);
+        const n = Math.max(1, Math.round(w / 1.45)), p = w / n, di = n < 2 ? 0 : 1 + ((rnd() * Math.max(1, n - 2)) | 0), ty = Math.min(e.y1 - 0.25, e.y0 + 2.25), tr = e.y1 - ty > 0.45;
+        for (let i = 1; i < n; i++) bx(e.u0 + p * i - 0.025, e.u0 + p * i + 0.025, e.y0, e.y1, 0.06);
+        if (tr) bx(e.u0, e.u1, ty - 0.03, ty + 0.03, 0.055);
+        if (p > 0.9 && h > 1.9) { const a = e.u0 + p * di, b = a + p, m = (a + b) / 2;
+          bx(a, a + 0.07, e.y0, ty, 0.085); bx(b - 0.07, b, e.y0, ty, 0.085); bx(m - 0.05, m + 0.05, e.y0, ty, 0.08); bx(a, b, ty - 0.12, ty + 0.05, 0.13, 0.9); bx(a, b, e.y0, e.y0 + 0.2, 0.082, 0.92);
+          box(m - 0.09, m + 0.09, ty - 0.02, ty + 0.05, o + 0.13, o + 0.18, '#1d1f21');   /* 自動ドアのセンサー */
+          for (const s of [-1, 1]) { const u = m + s * 0.12; box(u - 0.014, u + 0.014, e.y0 + 0.75, e.y0 + 1.35, o + 0.1, o + 0.128, '#c3c7ca'); for (const y of [0.8, 1.27]) box(u - 0.012, u + 0.012, e.y0 + y, e.y0 + y + 0.03, g0, o + 0.1, '#a9adb0'); } }
+        if (e.sign) { const s = e.sign, d = o + 0.09, sc = '#a7abad'; box(s.u0, s.u1, s.y1 - 0.04, s.y1 + 0.03, o, d, sc); box(s.u0, s.u1, s.y0 - 0.02, s.y0 + 0.04, o, d, sc); box(s.u0, s.u0 + 0.05, s.y0, s.y1, o, d, sc); box(s.u1 - 0.05, s.u1, s.y0, s.y1, o, d, sc);
+          if (rnd() < 0.55) { const k = Math.max(1, Math.round((s.u1 - s.u0) / 1.9)); for (let i = 0; i < k; i++) { const u = s.u0 + (s.u1 - s.u0) * (i + 0.5) / k; box(u - 0.012, u + 0.012, s.y1 + 0.08, s.y1 + 0.105, o, o + 0.55, '#3b3e41'); box(u - 0.07, u + 0.07, s.y1 - 0.0, s.y1 + 0.09, o + 0.46, o + 0.6, '#3b3e41'); } } } }
+      else if (e.t === 'blank') { /* 窓のない壁: 階ごとの換気口 (丸いフードの代わりに面取りした四角)、電線の管、壁付けの室外機と配管のカバー */
+        const o = e.o || 0, sc = '#' + col.set(e.c || '#bdbbb4').lerp(new THREE.Color('#9b9c9a'), 0.45).getHexString(), nc = Math.max(1, Math.floor(e.L / 7));
+        for (let i = 0; i < nc; i++) { const u = e.L * (i + 0.3 + rnd() * 0.4) / nc, kind = rnd();
+          if (kind < 0.7) for (let y = e.gh + e.fh * 0.72; y < e.T - 1; y += e.fh) for (const du of kind < 0.35 ? [0] : [0, 0.75]) { if (rnd() < 0.12) continue; box(u + du - 0.1, u + du + 0.1, y - 0.07, y + 0.1, o, o + 0.1, '#b4b6b5'); box(u + du - 0.07, u + du + 0.07, y - 0.1, y - 0.07, o, o + 0.1, '#4a4c4d'); box(u + du - 0.03, u + du + 0.03, y - 0.75, y - 0.12, o, o + 0.004, sc, 0.8); }
+          if (kind > 0.5) { const uc = u + 1.3; if (uc < e.L - 0.4) { box(uc - 0.04, uc + 0.04, 0.3, e.T - 0.6, o, o + 0.07, sc); for (let y = 1.5; y < e.T - 1; y += 2) box(uc - 0.06, uc + 0.06, y, y + 0.03, o, o + 0.08, sc, 0.85); } }
+          if (kind > 0.62 && e.T > e.gh + 2) { const y = e.gh + e.fh * ((rnd() * Math.min(3, Math.max(1, (e.T - e.gh) / e.fh - 1))) | 0) + 0.5; if (u + 0.9 < e.L && y < e.T - 1.2) { inst('ac', u, y, o + 0.1); box(u - 0.02, u + 0.8, y - 0.1, y - 0.06, o, o + 0.45, '#8e9295'); } } }
+        if (rnd() < 0.6 && e.L > 3) { const u = 0.7 + rnd() * Math.min(3, e.L - 2.4); for (let i = 0, k = 1 + (rnd() * 3 | 0); i < k && u + i * 0.28 < e.L - 0.4; i++) { box(u + i * 0.28, u + i * 0.28 + 0.2, 1.5, 1.84, o, o + 0.12, '#c6c8c5'); box(u + i * 0.28 + 0.04, u + i * 0.28 + 0.16, 1.68, 1.8, o + 0.12, o + 0.124, '#3a3d40'); } box(u, u + 0.03, 1.84, Math.min(e.T - 0.5, 4.2), o, o + 0.03, '#a0a2a0'); } }   /* 電気のメーターと引き込みの管 */
+      else if (e.t === 'awn') { const D = e.d || 1.1; slope(e.u0, e.u1, e.y + 0.55, e.y - 0.05, D, e.c); if (!e.d) { box(e.u0, e.u0 + 0.03, e.y - 0.05, e.y + 0.55, 0, 1.1, '#77797b'); box(e.u1 - 0.03, e.u1, e.y - 0.05, e.y + 0.55, 0, 1.1, '#77797b'); }
+        else { col.set(e.c).multiplyScalar(0.85); const c = col.clone(); for (const [u, s] of [[e.u0, -1], [e.u1, 1]]) { quad(W(u, e.y + 0.55, 0), W(u, e.y - 0.05, 0), W(u, e.y - 0.05, D), W(u, e.y + 0.55, 0), [rx * s, 0, rz * s], c); }   /* 横の三角の布 */
+          box(e.u0, e.u1, e.y + 0.55, e.y + 0.62, 0, 0.09, '#8e9295'); for (const u of [e.u0 + 0.15, e.u1 - 0.15]) box(u - 0.015, u + 0.015, e.y - 0.08, e.y - 0.05, 0, D - 0.05, '#8e9295'); } }
       else if (e.t === 'corr') { const y = e.y, D = 1.3;   /* 共用廊下: 床・腰壁 (または手すり)・天井の梁 */
         box(0, e.L, y - 0.15, y + 0.05, 0, D, '#cfccc4', 0.95);
         if (e.rail) { box(0, e.L, y + 0.05, y + 0.5, D - 0.12, D, e.c); box(0, e.L, y + 1.05, y + 1.1, D - 0.1, D, '#8d9094'); for (let u = 0.1; u < e.L; u += 1.2) box(u, u + 0.03, y + 0.5, y + 1.05, D - 0.06, D - 0.03, '#8d9094'); }
@@ -18601,6 +18636,12 @@ function fzWinAdd(list) {
   }
   return fzWinMesh(recs);
 }
+/* 店のガラスの上の看板の帯: 外壁の指定 (写真で確かめたもの) に四角 (rect) がある時だけ (band は柱や壁をまたぐ長い帯なので付けない)、その場所を返す。色や形は作らない */
+function fzSignOver(f, sp, w) { const N = fzNumFn(f, sp); let best = null;
+  for (const c of fzCmds(f, sp)) { if (c[0] !== 'rect') continue; const a = c[1] || {}; if (a.wx || a.wz) continue; const y0 = N.Y(a.y0 ?? 0), y1 = N.Y(a.y1 ?? 0), u0 = Math.max(0, N.U(a.u0 ?? 0)), u1 = Math.min(f.L, N.U(a.u1 ?? f.L));
+    if (y0 < w.y1 - 0.15 || y0 > w.y1 + 1.2 || y1 - y0 < 0.35 || y1 - y0 > 1.7 || u1 - u0 < 1.2 || u0 > w.c1 - 0.5 || u1 < w.c0 + 0.5) continue;
+    if (!best || u1 - u0 < best.u1 - best.u0) best = { u0, u1, y0, y1 }; }
+  return best; }
 function fzWinBuild(head) {
   const t0 = performance.now(), rc = new THREE.Raycaster(); rc.firstHitOnly = true; rc.far = 6;
   // 光線は最長6mなので、線分のXZ範囲とYに箱が触れる建物だけ調べる（結果は同じ・20m格子で候補を絞る）
@@ -18633,9 +18674,11 @@ function fzWinBuild(head) {
       const k = Math.round((y0 + 0.1 - N.gh) / N.fh) + 1; if (Math.abs(N.floorY(k) - (y0 + 0.1)) < 0.35 && (sp.warm || a.out)) bals.push([N.U(a.u0 ?? 0), N.U(a.u1 ?? f.L), y0, y1]); } }
     for (const w of f.wins) if (!w.gq) for (const b of bals) if (w.c1 > b[0] + 0.1 && w.c0 < b[1] - 0.1 && w.y0 > b[2] - 0.2 && w.y0 < b[3] + 1.2) { w.y0 = b[2] + 0.2; w.door = 1; w.cfr = Math.min(w.cfr, 0.5); break; }
     const shut = w => { const u = (w.c0 + w.c1) / 2, y = (w.y0 + w.y1) / 2; rc.set(new THREE.Vector3(f.o[0] + rx * u + nx * (doff + 0.4), f.by + y, f.o[1] + rz * u + nz * (doff + 0.4)), new THREE.Vector3(nx, 0, nz)); rc.far = 2.5; const r = !!rc.intersectObjects(rcCols(), false)[0]; rc.far = 6; return r; };
+    const shops = [];
     for (const w of f.wins) { if (part && shut(w)) continue;
       if (!(onWall(w.c0 + 0.05, w.y0 + 0.05) && onWall(w.c1 - 0.05, w.y1 - 0.05) && onWall(w.c0 + 0.05, w.y1 - 0.05) && onWall(w.c1 - 0.05, w.y0 + 0.05))) continue;
       { const a0 = Math.min(refU(w.c0), refU(w.c1)), a1 = Math.max(refU(w.c0), refU(w.c1)), b0 = w.y0 + f.by, b1 = w.y1 + f.by; if (acc.some(r => Math.min(a1, r[1]) - Math.max(a0, r[0]) > 0.1 && Math.min(b1, r[3]) - Math.max(b0, r[2]) > 0.1)) continue; acc.push([a0, a1, b0, b1]); }   /* 先に置いた窓と重なる */
+      if (w.gq && w.y0 < 1.2 && w.y1 > 1.9 && w.y1 < 6 && w.c1 - w.c0 > 1.3 && f.nearC) shops.push({ t: 'shop', u0: w.c0, u1: w.c1, y0: w.y0, y1: w.y1, fc: w.fc, o: doff, sign: fzSignOver(f, sp, w) });   /* 店先の立体 (fzReliefMesh の shop) */
       const fc = lin(fzCol(w.fc)), gc = lin(w.gc), fw = Math.max(0.03, Math.min(0.12, w.fw));
       /* 大きなガラス (glass): 絵と同じ区切り (横 約4m・縦 1階ずつ) で1枚ずつ。明かりは区切りごと */
       const nxs = w.gq ? Math.max(w.mull + 1, Math.round((w.c1 - w.c0) / 4)) : 1, nys = w.gq ? Math.max(w.hmull + 1, Math.round((w.y1 - w.y0) / fh)) : 1;
@@ -18644,7 +18687,8 @@ function fzWinBuild(head) {
         const fx = (ix + 0.5) / nxs, fy = (iy + 0.5) / nys; let L = null; for (const l of w.lits) if (fx >= l[0] - 1e-3 && fx <= l[0] + l[2] + 1e-3 && fy >= l[1] - 1e-3 && fy <= l[1] + l[3] + 1e-3) { L = l; break; }
         const ffw = w.gq ? 0.05 : fw, W = c1 - c0 + (w.gq ? 0 : 2 * fw), H = y1 - y0 + (w.gq ? 0 : 2 * fw), u = (c0 + c1) / 2, y = (y0 + y1) / 2, d = doff + 0.012;
         const lc = L ? lin(L[4]) : [0, 0, 0];
-        push(Math.floor((f.o[0] + rx * u) / C) + ',' + Math.floor((f.o[1] + rz * u) / C), [f.o[0] + rx * u + nx * d, f.by + y, f.o[1] + rz * u + nz * d, rx, rz, W, H, w.gq ? 0.05 : w.rec, ffw, w.gq ? c0 - w.c0 : w.mull, w.gq ? w.c1 - w.c0 : w.hmull, w.gq ? Math.abs(Math.sin((w.c0 * 7.1 + iy * 3.3 + f.seed) * 12.9898) * 43758.5453) % 1 : w.tr, w.gq ? 0 : w.cfr, ...fc, (w.gq ? (y0 < 1.2 ? 2 : 1) : 0) + 4 * (w.gq && y0 < 1.2 ? (fzShopType(sp) >= 0 ? 3 + fzShopType(sp) : 0) : fzRoomType(sp)), ...gc, (Math.abs(Math.sin(u * 12.9898 + y * 78.233 + f.seed) * 43758.5453) % 1), ...lc, L ? L[5] : 0, ...wall]); } } }
+        push(Math.floor((f.o[0] + rx * u) / C) + ',' + Math.floor((f.o[1] + rz * u) / C), [f.o[0] + rx * u + nx * d, f.by + y, f.o[1] + rz * u + nz * d, rx, rz, W, H, w.gq ? 0.05 : w.rec, ffw, w.gq ? c0 - w.c0 : w.mull, w.gq ? w.c1 - w.c0 : w.hmull, w.gq ? Math.abs(Math.sin((w.c0 * 7.1 + iy * 3.3 + f.seed) * 12.9898) * 43758.5453) % 1 : w.tr, w.gq ? 0 : w.cfr, ...fc, (w.gq ? (y0 < 1.2 ? 2 : 1) : 0) + 4 * (w.gq && y0 < 1.2 ? (fzShopType(sp) >= 0 ? 3 + fzShopType(sp) : 0) : fzRoomType(sp)), ...gc, (Math.abs(Math.sin(u * 12.9898 + y * 78.233 + f.seed) * 43758.5453) % 1), ...lc, L ? L[5] : 0, ...wall]); } }
+    if (shops.length) { fzReliefAdd(f, shops); FZWIN.shops = (FZWIN.shops || 0) + shops.length; } }
   if (!cells.size) return;
   for (const [, list] of cells) fzWinMesh(list);
   if (location.pathname.includes('test')) console.log('[fzWin]', FZWIN.n, 'windows', FZWIN.party || 0, 'party walls', cells.size, 'cells', (performance.now() - t0) | 0, 'ms');
@@ -28009,6 +28053,9 @@ function sfWrap(m, key, fn) {
 function sfRoad(m, lanes) {
   sfWrap(m, 'road' + lanes, sh => {
     sfWPos(sh, 'vSfW');
+    /* aSfE: 1 = 本当の道の端、0 = 帯の端がほかの車道の中 (交差点・上下線の間)。sfRoadEdges が点ごとに入れる。無ければ 0 */
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aSfE; varying float vSfE;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSfE = aSfE;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vSfE;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
 { vec2 wp = vSfW.xz; float fw = fwidth(wp.x) + fwidth(wp.y);
   float isL = smoothstep(0.55, 0.7, dot(diffuseColor.rgb, vec3(0.33)) / max(0.01, dot(diffuse, vec3(0.33))));   /* 白線 (地の色より明るい所) */
@@ -28020,7 +28067,7 @@ function sfRoad(m, lanes) {
   float oil = (1.0 - smoothstep(0.02, 0.09, abs(v - 0.5))) * step(0.5, nl); if (oil > 0.0) oil *= smoothstep(0.45, 0.8, sfN(wp * 0.7 + 3.0));
   /* 路肩: 縁石ぎわ 0.5m ほどの砂ぼこり (明るい黄土色) と、その内側の黒ずみ (水の流れる所) */
   float ed = max(0.0, min(vMapUv.x, 1.0 - vMapUv.x) * nl * 3.3 - 0.2);   /* 端からの距離 (m, 車線 3.3m として) */
-  float dust = 0.0, gut = 0.0; if (ed < 1.3) { dust = (1.0 - smoothstep(0.08, 0.45, ed)) * (0.55 + 0.45 * sfN(wp * 1.3)); gut = (1.0 - smoothstep(0.3, 1.3, ed)) * (1.0 - dust) * (0.5 + 0.5 * sfN(wp * 0.4 + 7.0)); }
+  float dust = 0.0, gut = 0.0; if (ed < 1.3) { dust = (1.0 - smoothstep(0.08, 0.45, ed)) * (0.55 + 0.45 * sfN(wp * 1.3)); gut = (1.0 - smoothstep(0.3, 1.3, ed)) * (1.0 - dust) * (0.5 + 0.5 * sfN(wp * 0.4 + 7.0)); float eK = smoothstep(0.35, 0.95, vSfE); dust *= eK; gut *= eK; }
   /* まだら (2m・8m の色むら) */
   float mot = sfN(wp * 0.45) * 0.6 + sfN(wp * 1.9 + 11.0) * 0.4;
   vec3 c = diffuseColor.rgb;
@@ -28042,6 +28089,17 @@ function sfRoad(m, lanes) {
   /* つや: わだちと油はてかり、路肩の砂は粉っぽく、白線は少しつや */
   sfRo = (0.93 + 0.12 * mot) * (1.0 - 0.3 * trk - 0.12 * oil) * (1.0 - 0.15 * isL) ; sfRa = 0.08 * dust; }`);
   });
+}
+/* 砂ぼこりと黒ずみは帯の端に付けるが、交差点や上下線の間では帯の端がほかの車道の中にあり、道のまん中に茶色い帯や三角が出ていた。
+   帯の端の点ごとに、すぐ外 (1.2m・2.4m) がほかの車道なら 0 にする */
+function sfRoadEdges() {
+  const t0 = performance.now(); let n = 0;
+  scene.traverse(o => { if (!o.isMesh || !o.material || !o.material.userData || !o.material.userData.sfRoad || o.geometry.attributes.aSfE) return;
+    const P = o.geometry.attributes.position, A = new Float32Array(P.count);
+    for (let i = 0; i + 1 < P.count; i += 2) { const x0 = P.getX(i), z0 = P.getZ(i), x1 = P.getX(i + 1), z1 = P.getZ(i + 1), L = Math.hypot(x1 - x0, z1 - z0) || 1, nx = (x1 - x0) / L, nz = (z1 - z0) / L;
+      A[i] = onCarriageway(x0 - nx * 1.2, z0 - nz * 1.2, 0) || onCarriageway(x0 - nx * 2.4, z0 - nz * 2.4, 0) ? 0 : 1; A[i + 1] = onCarriageway(x1 + nx * 1.2, z1 + nz * 1.2, 0) || onCarriageway(x1 + nx * 2.4, z1 + nz * 2.4, 0) ? 0 : 1; n += 2; }
+    o.geometry.setAttribute('aSfE', new THREE.BufferAttribute(A, 1)); });
+  if (location.pathname.includes('test')) console.log('[sfRoadEdges]', n, (performance.now() - t0) | 0, 'ms');
 }
 /* ---- 歩道 (平板・インターロッキング・石畳): 絵の明るさの差を凹凸にする (目地が凹む) ---- */
 function sfWalk(m, stone) {
@@ -28108,6 +28166,22 @@ function sfPaint(m) {
   if (gK > 0.0) { float g = sfN(wp * 38.0) * 0.55 + sfN(wp * 97.0 + 7.0) * 0.45; c *= mix(1.0, 0.75 + 0.5 * g, gK * 0.8); }
   if (mod(uSfDbg, 2.0) < 1.0) diffuseColor.rgb = c;
   sfRo = 1.0 + 0.05 * wear; }`);
+  });
+}
+/* ---- 植え込みの地面 (平和通りの中央分離帯など、草の株の下の面): 前はむらのない一色の黄緑の板。
+   低い草の緑・枯れ草のわら色・土の見える所をまだらに、近くは細い葉の筋と小石、凹凸 ---- */
+function sfVerge(m) {
+  sfWrap(m, 'verge', sh => {
+    sfWPos(sh, 'vSfW');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+{ vec2 wp = vSfW.xz; float fw = fwidth(wp.x) + fwidth(wp.y), nK = 1.0 - smoothstep(0.02, 0.09, fw), mK = 1.0 - smoothstep(0.12, 0.5, fw);
+  float a = sfN(wp * 0.55 + 3.0) * 0.6 + sfN(wp * 1.7) * 0.4, b = mix(0.5, sfN(wp * 5.0 + 9.0) * 0.6 + sfN(wp * 12.0) * 0.4, mK);
+  float ang = sfN(floor(wp * 7.0)) * 3.14; vec2 q = vec2(cos(ang) * wp.x + sin(ang) * wp.y, -sin(ang) * wp.x + cos(ang) * wp.y);
+  float bl = mix(0.5, sfN(vec2(q.x * 95.0, q.y * 14.0)), nK);
+  vec3 grass = mix(vec3(0.060, 0.092, 0.026), vec3(0.150, 0.175, 0.055), bl), straw = mix(vec3(0.16, 0.135, 0.065), vec3(0.30, 0.255, 0.135), bl), soil = vec3(0.105, 0.080, 0.055) * (0.75 + 0.5 * b);
+  vec3 c = mix(grass, straw, smoothstep(0.52, 0.78, a * 0.6 + b * 0.4) * 0.8); float s = smoothstep(0.50, 0.66, sfN(wp * 0.9 + 21.0) * 0.55 + b * 0.45); c = mix(c, soil, s);
+  float peb = nK * s * smoothstep(0.80, 0.9, sfN(wp * 42.0)); c = mix(c, vec3(0.27, 0.25, 0.22), peb);
+  diffuseColor.rgb = c * (0.85 + 0.3 * a); sfHt = ((bl - 0.5) * 0.010 * (1.0 - s) + (b - 0.5) * 0.03 + peb * 0.006) * nK * uSurf; sfRo = 1.0; sfRa = 0.05; }`);
   });
 }
 /* ---- 駐車場のアスファルト (buildLots の lotTexture('asph')): 前は 512px の絵のくり返しだけ。ストリートビューのコインパーキングは
@@ -28230,7 +28304,7 @@ function sfHouseVary(specs) {
 }
 
 /* ---- つなぐ ---- */
-{ const f = asphaltShader; asphaltShader = function (m, lanes, tone) { f(m, lanes, tone); sfRoad(m, lanes); }; }
+{ const f = asphaltShader; asphaltShader = function (m, lanes, tone) { f(m, lanes, tone); sfRoad(m, lanes); m.userData.sfRoad = true; }; }
 { const wrapTex = (name, f) => function () { const t = f.apply(this, arguments); t.userData.sfWalk = name; return t; };
   lotTexture = (f => function (kind) { const t = f.apply(this, arguments); if (kind === 'asph') t.userData.sfWalk = 'lot'; return t; })(lotTexture);
   pavingTex = wrapTex('paving', pavingTex); swPaveTex = wrapTex('swpave', swPaveTex); trackStoneTex = wrapTex('stone', MOB ? trackStoneTex : sfStoneTex); }
@@ -28251,9 +28325,10 @@ function sfScan() {
     if (m.map?.userData?.sfWalk === 'stone' && m.color.getHex() === 0xe6b2a4) m.color.setHex(0xf2ece6);   /* 市役所前〜一番町の軌道: 赤茶を弱く (ストリートビュー 2025-02 の一番町は少し暖かいベージュの灰色) */
     if (m.map?.userData?.sfWalk === 'lot') sfLot(m);
     else if (m.map?.userData?.sfWalk && !m.transparent) sfWalk(m, m.map.userData.sfWalk === 'stone');
+    else if (!m.map && !m.vertexColors && m.color.getHex() === 0x7a7a46) sfVerge(m);
     else if (!m.map && m.color.getHex() === 0xb7b4ac) sfCurb(m);   /* 縁石 (buildSidewalks の curbM・植え込みの縁) */
     else if (!m.map && (m.color.getHex() === 0x4e8058 || m.color.getHex() === 0x5a8fcf || m.color.getHex() === 0x9a5446)) sfPaint(m); });   /* 自転車通行帯 (buildRoads の緑と水色) とカラー舗装の赤 */
-  sfDemTex();
+  sfRoadEdges(); sfDemTex();
   for (const m of cityMats) sfCity(m);
   for (const m of fzMats) sfFz(m);
 }
